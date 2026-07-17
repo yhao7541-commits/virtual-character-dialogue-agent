@@ -152,7 +152,7 @@ npm run build --prefix web
 
 预期：Pytest、Ruff 和前端构建以退出码 `0` 完成。Harness 命令也必须以退出码 `0` 完成；当前实际基线分数为 `0.5`，失败用例为 `rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`。保存其真实分数和失败用例作为基线。只有命令非零退出、测试/构建失败，或 Harness 相比该基线出现新增失败时才停止实现。
 
-- [ ] **Step 5：创建基线提交**
+- [x] **Step 5：创建基线提交**
 
 先暂存候选文件，再执行只输出文件名的安全检查：
 

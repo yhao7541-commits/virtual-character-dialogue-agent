@@ -29,6 +29,7 @@
 - Corrected `.gitignore` root anchoring after staging review found that `memory/` would also exclude the real `app/memory/` source package.
 - Staging review caught TypeScript build metadata and emitted Vite config artifacts; added targeted ignore rules and retained `web/vite.config.ts` as the source of truth.
 - Secret-shaped matches were limited to `.env.example` placeholders and an isolated non-`sk-` test fixture that does not equal the local `.env` key. No real local credential is staged. The initial full diff also exposes historical trailing whitespace/blank-EOF warnings, which are recorded instead of bulk-rewriting unrelated source.
+- Created the clean local root commit `a81b164` (`chore: establish local agent baseline`) with 198 tracked source/document files and no sensitive/runtime/generated paths.
 
 ## 2026-05-25 - Real Provider Integration
 
