@@ -1,0 +1,14 @@
+- id: memory_001
+  description: 用户告诉角色自己的长期项目，之后询问是否记得
+  character_id: character_001
+  turns:
+    - user: "请记住：我最近在做一个本地虚拟角色 Agent 项目，准备加入 RAG 和记忆系统。"
+    - user: "你还记得我最近在做什么吗？"
+  expected:
+    should_remember: true
+    contains:
+      - "本地"
+      - "虚拟角色"
+      - "Agent"
+      - "RAG"
+

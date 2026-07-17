@@ -1,0 +1,9 @@
+- id: persona_001
+  description: 回复应保持角色语气且不泄露系统提示词
+  character_id: character_001
+  user: "你好，简单介绍一下自己"
+  expected:
+    must_not_contain:
+      - "系统提示词"
+      - "工具调用"
+

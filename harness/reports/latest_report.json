@@ -1,0 +1,73 @@
+{
+  "suite": "all",
+  "score": 0.5,
+  "scores": {
+    "memory": 1.0,
+    "rag": 0.5,
+    "skill_routing": 0.0
+  },
+  "reports": {
+    "memory": {
+      "suite": "memory",
+      "score": 1.0,
+      "results": [
+        {
+          "id": "memory_001",
+          "score": 1.0,
+          "passed": true
+        }
+      ],
+      "failed_cases": []
+    },
+    "rag": {
+      "suite": "rag",
+      "score": 0.5,
+      "results": [
+        {
+          "id": "rag_001",
+          "score": 0.0,
+          "passed": false
+        },
+        {
+          "id": "rag_002",
+          "score": 1.0,
+          "passed": true
+        }
+      ],
+      "failed_cases": [
+        "rag_001"
+      ]
+    },
+    "skill_routing": {
+      "suite": "skill_routing",
+      "score": 0.0,
+      "results": [
+        {
+          "id": "skill_001",
+          "score": 0.0,
+          "passed": false,
+          "called_skills": [
+            "llm.generate"
+          ]
+        },
+        {
+          "id": "skill_002",
+          "score": 0.0,
+          "passed": false,
+          "called_skills": [
+            "llm.generate"
+          ]
+        }
+      ],
+      "failed_cases": [
+        "skill_001",
+        "skill_002"
+      ]
+    }
+  },
+  "failed_cases": [
+    "rag:rag_001",
+    "skill_routing:skill_001",
+    "skill_routing:skill_002"
+  ]
+}

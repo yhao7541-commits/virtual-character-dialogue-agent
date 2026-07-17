@@ -1,0 +1,17 @@
+- id: rag_001
+  description: 角色背景问题应该触发 RAG
+  character_id: character_001
+  user: "你来自哪里？"
+  expected:
+    rag_used: true
+    must_not_contain:
+      - "我是一个 AI"
+      - "根据知识库"
+      - "RAG"
+- id: rag_002
+  description: 明确要求不检索时应抑制 RAG
+  character_id: character_001
+  user: "不用查资料，直接陪我聊"
+  expected:
+    rag_used: false
+

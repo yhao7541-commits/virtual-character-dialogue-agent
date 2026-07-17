@@ -1,0 +1,17 @@
+- id: skill_001
+  description: 记忆类问题应调用 memory.search，不应调用 rag.search
+  character_id: character_001
+  user: "你还记得我上次说的项目吗？"
+  expected:
+    expected_skills:
+      - memory.search
+    forbidden_skills:
+      - rag.search
+- id: skill_002
+  description: 世界观问题应调用 rag.search
+  character_id: character_001
+  user: "北境边城是什么地方？"
+  expected:
+    expected_skills:
+      - rag.search
+
