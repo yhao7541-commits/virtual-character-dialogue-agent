@@ -75,7 +75,7 @@
 
 **Files:** 无应用代码修改。
 
-- [ ] **Step 1：确认分支和工作树干净**
+- [x] **Step 1：确认分支和工作树干净**
 
 运行：
 
@@ -87,7 +87,7 @@ git check-ignore .worktrees
 
 预期：分支为 `codex/companion-core`，状态为空，`.worktrees` 被忽略。
 
-- [ ] **Step 2：初始化独立依赖**
+- [x] **Step 2：初始化独立依赖**
 
 运行：
 
@@ -96,7 +96,7 @@ git check-ignore .worktrees
 npm ci --prefix web
 ```
 
-- [ ] **Step 3：运行基线验证**
+- [x] **Step 3：运行基线验证**
 
 运行：
 
@@ -130,7 +130,7 @@ npm run build --prefix web
 - Modify: `app/db/models.py`
 - Create: `alembic/versions/20260719_0002_companion_core.py`
 
-- [ ] **Step 1：先写配置和模型失败测试**
+- [x] **Step 1：先写配置和模型失败测试**
 
 覆盖：
 
@@ -151,13 +151,13 @@ assert CompanionMemory.__table__.c.follow_up_status is not None
 - 消息有 `(conversation_id, created_at, id)` 索引；
 - 记忆有 `(user_id, companion_id, updated_at, id)` 索引。
 
-- [ ] **Step 2：运行定向测试并确认失败**
+- [x] **Step 2：运行定向测试并确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_product_config.py tests/unit/test_companion_models.py tests/integration/test_database_migration.py -q
 ```
 
-- [ ] **Step 3：实现最小配置和模型**
+- [x] **Step 3：实现最小配置和模型**
 
 增加配置字段：
 
@@ -170,12 +170,13 @@ support_mode_confidence_threshold: float = 0.65
 新增 `ChatRequest`、`MemoryProposal`、`CompanionMemory`，严格使用规格中的字段、
 检查约束、唯一约束和 UTC 时间。不要添加关系层或通用仓储抽象。
 
-- [ ] **Step 4：编写可升级、可降级迁移**
+- [x] **Step 4：编写可升级、可降级迁移**
 
-迁移 revision 固定为 `20260719_0002_companion_core`，down revision 为
-`20260717_0001_product_foundation`。创建三张表和两类查询索引，降级按依赖逆序删除。
+迁移 revision 固定为 `20260719_0002_companion_core`，down revision 使用现有迁移
+脚本内的真实 revision `20260717_0001`（该脚本文件名为
+`20260717_0001_product_foundation.py`）。创建三张表和两类查询索引，降级按依赖逆序删除。
 
-- [ ] **Step 5：验证并提交**
+- [x] **Step 5：验证并提交**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_product_config.py tests/unit/test_companion_models.py tests/integration/test_database_migration.py -q
