@@ -42,18 +42,20 @@ def register_app_state(
 
 
 def register_routers(app: FastAPI, *, settings: Settings) -> None:
-    from app.api.characters import router as characters_router
-    from app.api.chat import router as chat_router
-    from app.api.harness import router as harness_router
     from app.api.health import router as health_router
-    from app.api.memory import router as memory_router
-    from app.api.voice import router as voice_router
     from app.api.v1.router import router as v1_router
 
     app.include_router(health_router)
     app.include_router(v1_router)
     if not settings.developer_routes_enabled:
         return
+
+    from app.api.characters import router as characters_router
+    from app.api.chat import router as chat_router
+    from app.api.harness import router as harness_router
+    from app.api.memory import router as memory_router
+    from app.api.voice import router as voice_router
+
     app.include_router(chat_router, prefix="/api")
     app.include_router(characters_router, prefix="/api")
     app.include_router(memory_router, prefix="/api")
@@ -71,8 +73,11 @@ def create_app(
     settings: Settings | None = None,
     session_factory: sessionmaker[Session] | None = None,
 ) -> FastAPI:
-    resolved_settings = settings or get_settings()
-    validate_settings(resolved_settings)
+    if settings is None:
+        resolved_settings = get_settings()
+    else:
+        validate_settings(settings)
+        resolved_settings = settings
     resolved_session_factory = session_factory or create_session_factory(
         resolved_settings.database_url
     )
