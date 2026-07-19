@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from app.db.models import User
+from app.db.models import Conversation, Message, User
 
 
 SupportPreference = Literal["listen", "comfort", "problem_solve"]
@@ -87,3 +88,56 @@ class AuthResponse(APIModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"
     user: UserResponse
+
+
+class CreateConversationRequest(APIModel):
+    companion_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("companion_id", mode="before")
+    @classmethod
+    def normalize_companion_id(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+class ConversationResponse(APIModel):
+    id: str
+    companion_id: str
+    status: Literal["active", "archived"]
+    last_message_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_conversation(cls, conversation: Conversation) -> ConversationResponse:
+        return cls(
+            id=conversation.id,
+            companion_id=conversation.companion_id,
+            status=conversation.status,
+            last_message_at=conversation.last_message_at,
+            created_at=conversation.created_at,
+            updated_at=conversation.updated_at,
+        )
+
+
+class MessageResponse(APIModel):
+    id: str
+    conversation_id: str
+    role: str
+    content: str
+    support_mode: str | None
+    risk_level: str | None
+    response_source: str | None
+    created_at: datetime
+
+    @classmethod
+    def from_message(cls, message: Message) -> MessageResponse:
+        return cls(
+            id=message.id,
+            conversation_id=message.conversation_id,
+            role=message.role,
+            content=message.content,
+            support_mode=message.support_mode,
+            risk_level=message.risk_level,
+            response_source=message.response_source,
+            created_at=message.created_at,
+        )

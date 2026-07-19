@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.core.config import Settings
+from app.db.base import Base
+from app.db.models import Conversation, Message
+from app.db.session import create_session_factory
+from app.main import create_app
+
+
+PASSWORD = "correct horse battery staple"
+
+
+def sqlite_url(database_path: Path) -> str:
+    return f"sqlite:///{database_path.as_posix()}"
+
+
+@pytest.fixture
+def product_client(tmp_path: Path):
+    session_factory = create_session_factory(
+        sqlite_url(tmp_path / "product-conversations.db")
+    )
+    engine = session_factory.kw["bind"]
+    Base.metadata.create_all(engine)
+    app = create_app(
+        orchestrator=object(),
+        character_manager=object(),
+        settings=Settings(),
+        session_factory=session_factory,
+    )
+    with TestClient(app) as client:
+        yield client, session_factory
+    engine.dispose()
+
+
+def register(client: TestClient, email: str) -> tuple[str, str]:
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "password": PASSWORD,
+            "adult_confirmed": True,
+            "terms_version": "terms-v1",
+            "privacy_version": "privacy-v1",
+        },
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    return payload["access_token"], payload["user"]["id"]
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def create_conversation(
+    client: TestClient,
+    token: str,
+    companion_id: str = "companion-a",
+):
+    return client.post(
+        "/api/v1/conversations",
+        headers=bearer(token),
+        json={"companion_id": companion_id},
+    )
+
+
+def test_create_current_refresh_and_archive_flow(product_client) -> None:
+    client, session_factory = product_client
+    token, _ = register(client, "owner@example.com")
+
+    missing = client.get(
+        "/api/v1/conversations/current",
+        headers=bearer(token),
+        params={"companion_id": "companion-a"},
+    )
+    first = create_conversation(client, token)
+    refreshed = client.get(
+        "/api/v1/conversations/current",
+        headers=bearer(token),
+        params={"companion_id": "companion-a"},
+    )
+    second = create_conversation(client, token)
+
+    assert missing.status_code == 404
+    assert first.status_code == 201
+    assert refreshed.status_code == 200
+    assert refreshed.json()["id"] == first.json()["id"]
+    assert second.status_code == 201
+    assert second.json()["id"] != first.json()["id"]
+    assert set(second.json()) == {
+        "id",
+        "companion_id",
+        "status",
+        "last_message_at",
+        "created_at",
+        "updated_at",
+    }
+    assert "user_id" not in second.json()
+    with session_factory() as database_session:
+        stored = {
+            item.id: item
+            for item in database_session.scalars(select(Conversation)).all()
+        }
+    assert stored[first.json()["id"]].status == "archived"
+    assert stored[second.json()["id"]].status == "active"
+
+
+def test_accounts_cannot_read_each_others_current_or_messages(product_client) -> None:
+    client, session_factory = product_client
+    owner_token, _ = register(client, "owner@example.com")
+    stranger_token, _ = register(client, "stranger@example.com")
+    created = create_conversation(client, owner_token).json()
+    with session_factory.begin() as database_session:
+        database_session.add(
+            Message(
+                conversation_id=created["id"],
+                role="assistant",
+                content="private content",
+                provider="private-provider",
+                model="private-model",
+                input_tokens=17,
+                output_tokens=23,
+                latency_ms=99,
+            )
+        )
+
+    foreign_current = client.get(
+        "/api/v1/conversations/current",
+        headers=bearer(stranger_token),
+        params={"companion_id": "companion-a"},
+    )
+    foreign_messages = client.get(
+        f"/api/v1/conversations/{created['id']}/messages",
+        headers=bearer(stranger_token),
+    )
+    owner_messages = client.get(
+        f"/api/v1/conversations/{created['id']}/messages",
+        headers=bearer(owner_token),
+    )
+
+    assert foreign_current.status_code == 404
+    assert foreign_messages.status_code == 404
+    assert "private content" not in foreign_messages.text
+    assert owner_messages.status_code == 200
+    assert len(owner_messages.json()) == 1
+    message = owner_messages.json()[0]
+    assert set(message) == {
+        "id",
+        "conversation_id",
+        "role",
+        "content",
+        "support_mode",
+        "risk_level",
+        "response_source",
+        "created_at",
+    }
+    for hidden in (
+        "user_id",
+        "provider",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "latency_ms",
+    ):
+        assert hidden not in message
+
+
+def test_owned_empty_messages_and_unknown_conversation(product_client) -> None:
+    client, _ = product_client
+    token, _ = register(client, "owner@example.com")
+    conversation_id = create_conversation(client, token).json()["id"]
+
+    empty = client.get(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=bearer(token),
+    )
+    unknown = client.get(
+        "/api/v1/conversations/00000000-0000-0000-0000-000000000000/messages",
+        headers=bearer(token),
+    )
+
+    assert empty.status_code == 200
+    assert empty.json() == []
+    assert unknown.status_code == 404
+
+
+def test_create_rejects_forged_owner_and_invalid_companion_ids(product_client) -> None:
+    client, session_factory = product_client
+    token, user_id = register(client, "owner@example.com")
+
+    forged = client.post(
+        "/api/v1/conversations",
+        headers=bearer(token),
+        json={"companion_id": "companion-a", "user_id": "forged-user"},
+    )
+    blank = create_conversation(client, token, "   ")
+    oversized = create_conversation(client, token, "x" * 129)
+
+    assert forged.status_code == blank.status_code == oversized.status_code == 422
+    with session_factory() as database_session:
+        assert database_session.scalars(select(Conversation)).all() == []
+
+    created = create_conversation(client, token)
+    assert created.status_code == 201
+    with session_factory() as database_session:
+        stored = database_session.execute(select(Conversation)).scalar_one()
+    assert stored.user_id == user_id
+
+
+@pytest.mark.parametrize("companion_id", ["   ", "x" * 129])
+def test_current_rejects_invalid_companion_ids(
+    product_client,
+    companion_id: str,
+) -> None:
+    client, _ = product_client
+    token, _ = register(client, f"{len(companion_id)}@example.com")
+
+    response = client.get(
+        "/api/v1/conversations/current",
+        headers=bearer(token),
+        params={"companion_id": companion_id},
+    )
+
+    assert response.status_code == 422
+
+
+def test_conversation_endpoints_require_bearer_authentication(product_client) -> None:
+    client, _ = product_client
+
+    responses = [
+        client.get(
+            "/api/v1/conversations/current",
+            params={"companion_id": "companion-a"},
+        ),
+        client.post(
+            "/api/v1/conversations",
+            json={"companion_id": "companion-a"},
+        ),
+        client.get(
+            "/api/v1/conversations/00000000-0000-0000-0000-000000000000/messages"
+        ),
+    ]
+
+    assert {response.status_code for response in responses} == {401}
+    assert all(
+        response.headers["www-authenticate"] == "Bearer" for response in responses
+    )
