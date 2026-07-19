@@ -471,13 +471,13 @@ git commit -m "feat: add due companion follow ups"
 - Create: `tests/unit/test_chat_service.py`
 - Create: `tests/integration/test_v1_companion_chat_api.py`
 
-- [ ] **Step 1：写请求校验和上下文失败测试**
+- [x] **Step 1：写请求校验和上下文失败测试**
 
 覆盖已认证且完成引导、固定角色活跃会话、消息去首尾空白后 `1..4000`、UUID
 `request_id`、显式方式枚举、回访所有权/角色/到期/状态。断言提示词只读取最近
 16 条完成消息和最近 8 条已批准记忆，当前输入只出现一次。
 
-- [ ] **Step 2：写幂等和事务失败测试**
+- [x] **Step 2：写幂等和事务失败测试**
 
 覆盖：
 
@@ -492,13 +492,13 @@ git commit -m "feat: add due companion follow ups"
 - 持久化失败不返回模型文本，并尽力记录 `failed/persistence_failed`；
 - 并发相同请求由唯一约束收敛。
 
-- [ ] **Step 3：确认失败**
+- [x] **Step 3：确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_chat_service.py tests/integration/test_v1_companion_chat_api.py -q
 ```
 
-- [ ] **Step 4：实现服务协议和错误映射**
+- [x] **Step 4：实现服务协议和错误映射**
 
 `ChatService` 依赖 Session factory、分类器、纯回复生成器、提案提取器和 clock，
 不直接构造具体模型。在 `app/main.py` 的组合根创建 `LLMSupportModeClassifier`，
@@ -512,13 +512,13 @@ POST /api/v1/chat
 成功响应包含 request/conversation ID、最终方式与来源、两条消息和安全提案。
 明确错误使用稳定 detail code；所有权错误统一 `404`。
 
-- [ ] **Step 5：验证旧路径未回归**
+- [x] **Step 5：验证旧路径未回归**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_chat_service.py tests/integration/test_v1_companion_chat_api.py tests/integration/test_chat_api.py tests/integration/test_chat_persistence.py tests/unit/test_orchestrator_basic_chat.py -q
 ```
 
-- [ ] **Step 6：提交**
+- [x] **Step 6：提交**
 
 ```powershell
 git add app/companion/chat_service.py app/api/v1/chat.py app/api/v1/schemas.py app/api/v1/router.py app/main.py tests/unit/test_chat_service.py tests/integration/test_v1_companion_chat_api.py
