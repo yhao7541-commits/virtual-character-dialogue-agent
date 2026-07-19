@@ -125,3 +125,37 @@ export type HarnessReport = {
   };
   failed_cases: string[];
 };
+
+export type SupportPreference = "listen" | "comfort" | "problem_solve";
+
+export type AuthUser = {
+  id: string;
+  email: string;
+  support_preference: SupportPreference | null;
+  onboarding_complete: boolean;
+};
+
+export type AuthResponse = {
+  access_token: string;
+  token_type: "bearer";
+  user: AuthUser;
+};
+
+export type RegisterRequest = {
+  email: string;
+  password: string;
+  adult_confirmed: boolean;
+  terms_version: string;
+  privacy_version: string;
+  invite_code?: string;
+};
+
+export type LoginRequest = {
+  email: string;
+  password: string;
+};
+
+export type OnboardingRequest = {
+  support_preference: SupportPreference;
+  ai_disclosure_acknowledged: boolean;
+};
