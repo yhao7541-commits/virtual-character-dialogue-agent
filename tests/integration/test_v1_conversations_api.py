@@ -139,6 +139,10 @@ def test_accounts_cannot_read_each_others_current_or_messages(product_client) ->
         f"/api/v1/conversations/{created['id']}/messages",
         headers=bearer(stranger_token),
     )
+    unknown_messages = client.get(
+        "/api/v1/conversations/00000000-0000-0000-0000-000000000000/messages",
+        headers=bearer(stranger_token),
+    )
     owner_messages = client.get(
         f"/api/v1/conversations/{created['id']}/messages",
         headers=bearer(owner_token),
@@ -146,6 +150,8 @@ def test_accounts_cannot_read_each_others_current_or_messages(product_client) ->
 
     assert foreign_current.status_code == 404
     assert foreign_messages.status_code == 404
+    assert unknown_messages.status_code == 404
+    assert foreign_messages.json() == unknown_messages.json()
     assert "private content" not in foreign_messages.text
     assert owner_messages.status_code == 200
     assert len(owner_messages.json()) == 1

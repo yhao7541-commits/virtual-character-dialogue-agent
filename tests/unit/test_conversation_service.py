@@ -4,7 +4,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.conversations.service import (
@@ -95,8 +96,37 @@ def test_list_messages_rejects_foreign_conversation_without_reading_content(
             )
         )
 
-    with pytest.raises(ConversationNotFound, match="Conversation not found"):
-        service.list_messages(other_user.id, conversation.id)
+    engine = session_factory.kw["bind"]
+    executed: list[tuple[str, object]] = []
+
+    def capture_sql(
+        _connection,
+        _cursor,
+        statement,
+        parameters,
+        _context,
+        _executemany,
+    ) -> None:
+        executed.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", capture_sql)
+    try:
+        with pytest.raises(ConversationNotFound, match="Conversation not found"):
+            service.list_messages(other_user.id, conversation.id)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_sql)
+
+    assert len(executed) == 1
+    statement, parameters = executed[0]
+    normalized_sql = " ".join(statement.lower().split())
+    assert "from conversations" in normalized_sql
+    assert "conversations.id =" in normalized_sql
+    assert "conversations.user_id =" in normalized_sql
+    assert "from messages" not in normalized_sql
+    assert "join messages" not in normalized_sql
+    assert conversation.id in parameters
+    assert other_user.id in parameters
+
     with pytest.raises(ConversationNotFound, match="Conversation not found"):
         service.list_messages(owner.id, "00000000-0000-0000-0000-000000000000")
 
@@ -153,3 +183,51 @@ def test_create_for_missing_user_uses_stable_public_error(
         service.create("00000000-0000-0000-0000-000000000000", "companion-a")
 
     assert "sql" not in str(error.value).lower()
+
+
+def test_create_integrity_error_rolls_back_archiving_and_hides_internal_error(
+    session_factory: sessionmaker[Session],
+) -> None:
+    owner = make_user(session_factory, "owner@example.com")
+    service = ConversationService(session_factory)
+    old_active = service.create(owner.id, "companion-a")
+    engine = session_factory.kw["bind"]
+
+    def force_conversation_insert_failure(
+        _connection,
+        _cursor,
+        statement,
+        parameters,
+        _context,
+        _executemany,
+    ) -> None:
+        normalized_sql = " ".join(statement.lower().split())
+        if normalized_sql.startswith("insert into conversations"):
+            raise IntegrityError(
+                statement,
+                parameters,
+                RuntimeError("forced internal detail"),
+            )
+
+    event.listen(engine, "before_cursor_execute", force_conversation_insert_failure)
+    try:
+        with pytest.raises(ConversationUnavailable) as error:
+            service.create(owner.id, "companion-a")
+    finally:
+        event.remove(
+            engine,
+            "before_cursor_execute",
+            force_conversation_insert_failure,
+        )
+
+    assert str(error.value) == "Conversation could not be created."
+    assert "sql" not in str(error.value).lower()
+    assert "forced" not in str(error.value).lower()
+    with session_factory() as database_session:
+        stored = database_session.get(Conversation, old_active.id)
+        conversation_count = database_session.scalar(
+            select(func.count()).select_from(Conversation)
+        )
+    assert stored is not None
+    assert stored.status == "active"
+    assert conversation_count == 1
