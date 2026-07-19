@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.base import Base, utc_now
+from app.db.base import Base, UTCDateTime, utc_now
 from app.db.models import AuthSession, Conversation, Message, User
 from app.db.session import create_engine_from_url, create_session_factory
 
@@ -152,7 +152,9 @@ def test_archived_conversation_can_coexist_with_active_conversation(session: Ses
 )
 def test_datetime_columns_declare_timezone_semantics(model, field_names: tuple[str, ...]) -> None:
     for field_name in field_names:
-        assert getattr(model.__table__.c, field_name).type.timezone is True
+        column_type = getattr(model.__table__.c, field_name).type
+        assert isinstance(column_type, UTCDateTime)
+        assert column_type.impl.timezone is True
 
 
 def test_utc_now_returns_an_aware_utc_datetime() -> None:
@@ -161,6 +163,27 @@ def test_utc_now_returns_an_aware_utc_datetime() -> None:
     assert isinstance(value, datetime)
     assert value.tzinfo is timezone.utc
     assert value.utcoffset() == timedelta(0)
+
+
+def test_sqlite_datetime_round_trip_preserves_utc_semantics(session: Session) -> None:
+    user = make_user(session)
+    auth_session = AuthSession(
+        user_id=user.id,
+        token_hash="round-trip-token",
+        expires_at=utc_now() + timedelta(hours=1),
+    )
+    session.add(auth_session)
+    session.commit()
+    auth_session_id = auth_session.id
+    session.expunge_all()
+
+    reloaded = session.get(AuthSession, auth_session_id)
+
+    assert reloaded is not None
+    for value in (reloaded.expires_at, reloaded.created_at):
+        assert value.tzinfo is not None
+        assert value.utcoffset() == timedelta(0)
+    assert reloaded.expires_at > utc_now()
 
 
 def test_sqlite_file_parent_directory_is_created_before_connecting(tmp_path: Path) -> None:

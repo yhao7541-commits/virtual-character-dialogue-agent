@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from app.db.base import Base
+from app.db.base import Base, UTCDateTime
 from app.db.models import Conversation, User
 from app.db.session import create_engine_from_url
 
@@ -120,6 +120,21 @@ def test_alembic_upgrade_downgrade_upgrade_round_trip(
     assert_product_foundation_schema(database_url)
 
 
+def test_alembic_upgrade_accepts_percent_encoded_database_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_path = tmp_path / "encoded%40database.db"
+    database_url = sqlite_url(database_path)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    command.upgrade(alembic_config(), "head")
+
+    assert database_path.is_file()
+    assert not (tmp_path / "encoded%%40database.db").exists()
+    assert_product_foundation_schema(database_url)
+
+
 def test_migrated_database_enforces_one_active_conversation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -180,6 +195,10 @@ def test_product_schema_compiles_for_postgresql() -> None:
     for table in Base.metadata.sorted_tables:
         table_ddl = str(CreateTable(table).compile(dialect=dialect))
         assert "CREATE TABLE" in table_ddl
+        utc_column_count = sum(
+            isinstance(column.type, UTCDateTime) for column in table.columns
+        )
+        assert table_ddl.count("TIMESTAMP WITH TIME ZONE") == utc_column_count
         for index in table.indexes:
             assert "CREATE" in str(CreateIndex(index).compile(dialect=dialect))
 

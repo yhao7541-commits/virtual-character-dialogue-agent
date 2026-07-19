@@ -13,7 +13,9 @@
 
 - Completed Task 2 test-first with SQLAlchemy models for the four scoped business tables, SQLite foreign-key enforcement, the cross-dialect partial unique active-conversation index, and an explicit Alembic migration.
 - Closed the Task 2 specification-review P1 test-first: Alembic metadata comparison first reported exactly five `modify_default` differences for the migrated `created_at`/`updated_at` columns, then passed after the ORM metadata gained matching `CURRENT_TIMESTAMP` server defaults while retaining Python UTC defaults and the client-side `updated_at` hook.
-- Verification passed: model and migration tests `19 passed`, full Pytest `317 passed` with one existing Starlette/httpx deprecation warning, Ruff passed, Harness exited `0` at the established deterministic score `0.16666666666666666`, and the frontend production build passed.
+- Closed the percent-encoded database URL review gap test-first: a real Alembic upgrade first failed when ConfigParser interpreted `%40` as invalid interpolation, then upgraded the exact `%40` SQLite target after environment URLs were escaped only while writing Alembic configuration.
+- Closed the SQLite timezone round-trip review gap test-first: reloaded session timestamps first lost `tzinfo`, then remained comparable UTC-aware values after all ORM timestamp columns adopted the cross-dialect `UTCDateTime` type. Alembic metadata comparison remained empty and PostgreSQL DDL compiled every UTC column as `TIMESTAMP WITH TIME ZONE`.
+- Verification passed: model and migration tests `21 passed`, full Pytest `319 passed` with one existing Starlette/httpx deprecation warning, Ruff passed, Harness exited `0` at the established deterministic score `0.16666666666666666`, and the frontend production build passed.
 
 ## 2026-07-17 - Companion Commercialization MVP
 
