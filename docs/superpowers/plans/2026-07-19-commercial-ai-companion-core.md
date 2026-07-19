@@ -356,7 +356,7 @@ git commit -m "feat: add pure product reply generation"
 - Create: `tests/unit/test_companion_memory_service.py`
 - Create: `tests/integration/test_v1_memory_api.py`
 
-- [ ] **Step 1：写提取和敏感性失败测试**
+- [x] **Step 1：写提取和敏感性失败测试**
 
 覆盖严格 JSON、未知枚举、超长内容、调用失败均降级为零提案；同一来源消息按
 `(kind, NFKC+折叠空白内容, follow_up_at UTC)` 精确去重。只允许原因码
@@ -366,7 +366,7 @@ git commit -m "feat: add pure product reply generation"
 精确地址、直接联系方式、银行/支付/债务/详细财务信息；同一策略必须用于提取、
 编辑提案和修改记忆。
 
-- [ ] **Step 2：写状态机/API 失败测试**
+- [x] **Step 2：写状态机/API 失败测试**
 
 覆盖：
 
@@ -378,13 +378,13 @@ git commit -m "feat: add pure product reply generation"
 - 记忆修改、显式 `follow_up_at: null`、软删除和重复删除 `404`；
 - `dismissed/completed` 不可由普通编辑重新激活。
 
-- [ ] **Step 3：确认失败**
+- [x] **Step 3：确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_companion_memory_service.py tests/integration/test_v1_memory_api.py -q
 ```
 
-- [ ] **Step 4：实现服务和接口**
+- [x] **Step 4：实现服务和接口**
 
 接口：
 
@@ -401,7 +401,7 @@ DELETE /api/v1/memories/{id}
 Pydantic 请求模型使用 `extra="forbid"`；响应不暴露 `user_id`、`proposal_id`
 或提取器内部字段。
 
-- [ ] **Step 5：验证并提交**
+- [x] **Step 5：验证并提交**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_companion_memory_service.py tests/integration/test_v1_memory_api.py -q
