@@ -144,6 +144,8 @@ def validate_settings(settings: Settings) -> None:
     ]
     if missing:
         raise ValueError(f"Missing required settings: {', '.join(missing)}")
+    if settings.session_ttl_hours <= 0:
+        raise ValueError("session_ttl_hours must be a positive integer")
     if (
         settings.app_env.strip().lower() == "production"
         and settings.developer_routes_enabled

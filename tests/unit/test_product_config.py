@@ -50,3 +50,15 @@ def test_product_settings_reject_non_positive_session_ttl() -> None:
 
     with pytest.raises(ValueError, match="SESSION_TTL_HOURS"):
         get_settings(environ={"SESSION_TTL_HOURS": "0"})
+
+
+@pytest.mark.parametrize("session_ttl_hours", [0, -1])
+def test_validate_settings_rejects_non_positive_session_ttl(
+    session_ttl_hours: int,
+) -> None:
+    from app.core.config import Settings, validate_settings
+
+    settings = Settings(session_ttl_hours=session_ttl_hours)
+
+    with pytest.raises(ValueError, match="session_ttl_hours"):
+        validate_settings(settings)

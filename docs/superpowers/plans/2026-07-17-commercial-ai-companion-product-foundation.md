@@ -262,6 +262,10 @@ allow_unsafe_developer_routes: bool = False
 
 保留现有 `database_url: str = "sqlite:///data/app.db"` 字段并继续映射 `DATABASE_URL`。试用额度配置留到权益子项目再增加，避免本阶段出现未使用配置。生产环境若启用开发路由且没有显式不安全覆盖，`validate_settings()` 必须抛出 `ValueError`。
 
+- [x] **Review fix：统一校验直接构造的会话 TTL**
+
+`validate_settings()` 同样拒绝直接构造的非正 `session_ttl_hours`，避免绕过环境变量解析路径。
+
 - [x] **Step 4：安装依赖并运行测试**
 
 运行：

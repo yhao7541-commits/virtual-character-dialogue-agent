@@ -6,6 +6,7 @@
 - Added SQLAlchemy, Alembic, and pwdlib/Argon2 runtime dependency ranges; synchronized `requirements-dev.lock` to the verified environment's complete 59-line `pip freeze`.
 - A fresh ignored `data/lock-check-venv` installed only from `requirements-dev.lock` and imported Alembic `1.18.5`, pwdlib `0.3.0`, and SQLAlchemy `2.0.51`.
 - Verification passed: targeted configuration tests `7 passed`, full Pytest `296 passed`, Ruff passed, Harness exited `0` at the established deterministic score `0.16666666666666666`, and the frontend production build passed.
+- Closed the Task 1 specification-review gap test-first: direct `Settings(session_ttl_hours=0/-1)` validation first failed in two parameter cases, then passed after `validate_settings()` gained the shared positive-TTL guard; targeted new and existing configuration tests passed `9` cases.
 
 ## 2026-07-17 - Companion Commercialization MVP
 
