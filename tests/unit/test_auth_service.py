@@ -4,7 +4,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.passwords import verify_password
@@ -59,6 +59,14 @@ def register(
     )
 
 
+def after_next_session_transaction(action) -> None:
+    def run_action(_session: Session, transaction) -> None:
+        if transaction.parent is None:
+            action()
+
+    event.listen(Session, "after_transaction_end", run_action, once=True)
+
+
 def test_registration_enforces_adult_enabled_and_invite_gates(
     session_factory: sessionmaker[Session],
 ) -> None:
@@ -104,6 +112,63 @@ def test_registration_enforces_adult_enabled_and_invite_gates(
     )
 
     assert invited_user.email_normalized == "invited@example.com"
+
+
+def test_registration_uses_constant_time_invite_comparison(
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    comparisons: list[tuple[bytes, bytes]] = []
+
+    def compare_invite(candidate: bytes, expected: bytes) -> bool:
+        comparisons.append((candidate, expected))
+        return candidate == expected
+
+    monkeypatch.setattr("app.auth.service.secrets.compare_digest", compare_invite)
+    invite_service = AuthService(
+        session_factory,
+        Settings(registration_invite_code="pilot-only"),
+    )
+
+    invite_service.register(
+        email="invited@example.com",
+        password=PASSWORD,
+        adult_confirmed=True,
+        terms_version="terms-v1",
+        privacy_version="privacy-v1",
+        invite_code="pilot-only",
+    )
+
+    assert comparisons == [(b"pilot-only", b"pilot-only")]
+
+
+def test_registration_handles_non_ascii_invite_codes_with_public_errors(
+    session_factory: sessionmaker[Session],
+) -> None:
+    invite_service = AuthService(
+        session_factory,
+        Settings(registration_invite_code="试点邀请码"),
+    )
+
+    invited_user, _ = invite_service.register(
+        email="invited@example.com",
+        password=PASSWORD,
+        adult_confirmed=True,
+        terms_version="terms-v1",
+        privacy_version="privacy-v1",
+        invite_code="试点邀请码",
+    )
+
+    assert invited_user.email_normalized == "invited@example.com"
+    with pytest.raises(RegistrationError, match=f"^{REGISTRATION_ERROR}$"):
+        invite_service.register(
+            email="rejected@example.com",
+            password=PASSWORD,
+            adult_confirmed=True,
+            terms_version="terms-v1",
+            privacy_version="privacy-v1",
+            invite_code="错误邀请码",
+        )
 
 
 def test_registration_normalizes_email_and_hides_duplicate_database_error(
@@ -211,6 +276,69 @@ def test_login_failure_paths_all_perform_password_verification(
     assert all(encoded.startswith("$argon2") for encoded in verified_hashes)
 
 
+def test_login_converts_unknown_password_hash_to_public_error(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, _ = register(service)
+    with session_factory.begin() as database_session:
+        stored_user = database_session.get(User, user.id)
+        assert stored_user is not None
+        stored_user.password_hash = "not-a-hash"
+
+    with pytest.raises(AuthenticationError, match=f"^{LOGIN_ERROR}$"):
+        service.login("user@example.com", PASSWORD)
+
+    with session_factory() as database_session:
+        session_count = database_session.scalar(
+            select(func.count()).select_from(AuthSession)
+        )
+    assert session_count == 1
+
+
+def test_login_verifies_password_without_holding_database_connection(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    register(service)
+    engine = session_factory.kw["bind"]
+
+    def verify_without_connection(password: str, encoded: str) -> bool:
+        assert engine.pool.checkedout() == 0
+        return verify_password(password, encoded)
+
+    monkeypatch.setattr("app.auth.service.verify_password", verify_without_connection)
+
+    logged_in_user, _ = service.login("user@example.com", PASSWORD)
+
+    assert logged_in_user.email_normalized == "user@example.com"
+
+
+def test_login_rechecks_user_after_password_verification(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, _ = register(service)
+
+    def delete_user() -> None:
+        with session_factory.begin() as database_session:
+            stored_user = database_session.get(User, user.id)
+            assert stored_user is not None
+            stored_user.deleted_at = utc_now()
+
+    after_next_session_transaction(delete_user)
+
+    with pytest.raises(AuthenticationError, match=f"^{LOGIN_ERROR}$"):
+        service.login("user@example.com", PASSWORD)
+
+    with session_factory() as database_session:
+        session_count = database_session.scalar(
+            select(func.count()).select_from(AuthSession)
+        )
+    assert session_count == 1
+
+
 def test_authenticate_rejects_unknown_revoked_expired_and_deleted_sessions(
     service: AuthService,
     session_factory: sessionmaker[Session],
@@ -298,7 +426,27 @@ def test_complete_onboarding_rejects_invalid_or_unauthenticated_requests(
             ai_disclosure_acknowledged=False,
         )
     with pytest.raises(AuthenticationError, match="Authentication required"):
-        service.complete_onboarding("unknown-token", "listen")
+        service.complete_onboarding(
+            "unknown-token",
+            "listen",
+            ai_disclosure_acknowledged=True,
+        )
+
+    with session_factory() as database_session:
+        stored_user = database_session.get(User, user.id)
+        assert stored_user is not None
+        assert stored_user.support_preference is None
+        assert stored_user.ai_disclosure_acknowledged_at is None
+
+
+def test_complete_onboarding_requires_explicit_ai_disclosure_acknowledgement(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, raw_token = register(service)
+
+    with pytest.raises(AuthError, match="Onboarding could not be completed"):
+        service.complete_onboarding(raw_token, "listen")
 
     with session_factory() as database_session:
         stored_user = database_session.get(User, user.id)
@@ -340,3 +488,71 @@ def test_delete_account_requires_current_password_and_revokes_all_sessions(
         assert stored_user.deleted_at is not None
         sessions = database_session.scalars(select(AuthSession)).all()
         assert all(stored_session.revoked_at is not None for stored_session in sessions)
+
+
+def test_delete_account_converts_unknown_password_hash_to_public_error(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, raw_token = register(service)
+    with session_factory.begin() as database_session:
+        stored_user = database_session.get(User, user.id)
+        assert stored_user is not None
+        stored_user.password_hash = "not-a-hash"
+
+    with pytest.raises(
+        AccountDeletionError,
+        match=f"^{ACCOUNT_DELETION_ERROR}$",
+    ):
+        service.delete_account(raw_token, PASSWORD)
+
+    with session_factory() as database_session:
+        stored_user = database_session.get(User, user.id)
+        stored_session = database_session.execute(select(AuthSession)).scalar_one()
+        assert stored_user is not None
+        assert stored_user.deleted_at is None
+        assert stored_session.revoked_at is None
+
+
+def test_delete_account_verifies_password_without_holding_database_connection(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, raw_token = register(service)
+    engine = session_factory.kw["bind"]
+
+    def verify_without_connection(password: str, encoded: str) -> bool:
+        assert engine.pool.checkedout() == 0
+        return verify_password(password, encoded)
+
+    monkeypatch.setattr("app.auth.service.verify_password", verify_without_connection)
+
+    service.delete_account(raw_token, PASSWORD)
+
+    assert service.authenticate(raw_token) is None
+
+
+def test_delete_account_rechecks_current_session_after_password_verification(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, raw_token = register(service)
+
+    def revoke_current_session() -> None:
+        with session_factory.begin() as database_session:
+            stored_session = database_session.execute(select(AuthSession)).scalar_one()
+            stored_session.revoked_at = utc_now()
+
+    after_next_session_transaction(revoke_current_session)
+
+    with pytest.raises(
+        AccountDeletionError,
+        match=f"^{ACCOUNT_DELETION_ERROR}$",
+    ):
+        service.delete_account(raw_token, PASSWORD)
+
+    with session_factory() as database_session:
+        stored_user = database_session.get(User, user.id)
+        assert stored_user is not None
+        assert stored_user.deleted_at is None
