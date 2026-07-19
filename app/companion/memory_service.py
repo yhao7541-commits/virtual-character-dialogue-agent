@@ -102,14 +102,20 @@ def normalize_content(content: str) -> str:
 
 
 def _aware_future(value: datetime | None, now: datetime) -> datetime | None:
+    normalized = _aware_datetime(value)
+    if normalized is None:
+        return None
+    if normalized <= now.astimezone(UTC):
+        raise InvalidFollowUpAt("invalid_follow_up_at")
+    return normalized
+
+
+def _aware_datetime(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     if value.tzinfo is None or value.utcoffset() is None:
         raise InvalidFollowUpAt("invalid_follow_up_at")
-    normalized = value.astimezone(UTC)
-    if normalized <= now.astimezone(UTC):
-        raise InvalidFollowUpAt("invalid_follow_up_at")
-    return normalized
+    return value.astimezone(UTC)
 
 
 class MemorySensitivityPolicy:
@@ -120,11 +126,15 @@ class MemorySensitivityPolicy:
             r"(?:身份证|护照|驾照|社保号|government id).{0,12}[A-Z0-9]{6,}",
             r"\b\d{17}[\dXx]\b",
             r"(?:诊断|治疗|用药|服药|处方|病历|抑郁症|焦虑症|自杀|自残|危机|doctor diagnosed|medication|prescription)",
+            r"(?:确诊|糖尿病|胰岛素|\bdiabetes\b|\binsulin\b|\btake\s+[a-z-]+\s+(?:medicine|medication)\b)",
             r"(?:性经历|性生活|性行为|sexual experience)",
             r"(?:省|市|区|县|街道|路|街|巷|号).{0,30}(?:号|栋|单元|室)",
+            r"\b\d{1,6}\s+[A-Z0-9.' -]{1,50}\s(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr)\b",
             r"\b1[3-9]\d{9}\b",
             r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+            r"(?:微信号|微信(?:ID|账号)?|WeChat\s*(?:ID)?|QQ)\s*[:：]?\s*[A-Z0-9_-]{5,}",
             r"(?:银行卡|信用卡|卡号|支付|支付宝|微信支付|欠债|债务|贷款|收入|存款|bank account|credit card|debt)",
+            r"(?:工资|薪资|月薪|年薪|净资产|详细资产|salary|net worth).{0,20}\d",
             r"\b(?:\d[ -]?){13,19}\b",
         )
     )
@@ -474,41 +484,68 @@ class MemoryService:
     ) -> CompanionMemory:
         if content is MISSING and follow_up_at is MISSING:
             raise ValueError("at least one field is required")
-        with self._session_factory.begin() as session:
-            proposal = self._proposal(session, user_id, proposal_id)
-            final_content = (
-                proposal.content if content is MISSING else normalize_content(content)
-            )
-            self._sensitivity.validate(final_content)
-            requested_follow_up = (
-                proposal.follow_up_at
-                if follow_up_at is MISSING
-                else _aware_future(follow_up_at, self._clock())
-            )
-            if proposal.status == "edited":
-                existing = self._memory_for_proposal(session, proposal.id)
-                if (
-                    existing is not None
-                    and proposal.content == final_content
-                    and proposal.follow_up_at == requested_follow_up
-                ):
-                    return existing
-                raise ProposalResolved("proposal_resolved")
-            if proposal.status != "pending":
-                raise ProposalResolved("proposal_resolved")
-            final_follow_up = (
-                _aware_future(requested_follow_up, self._clock())
-                if follow_up_at is MISSING
-                else requested_follow_up
-            )
-            proposal.content = final_content
-            proposal.follow_up_at = final_follow_up
-            proposal.status = "edited"
-            proposal.resolved_at = self._clock()
-            memory = self._new_memory(proposal)
-            session.add(memory)
-            session.flush()
-            return memory
+        provided_content = (
+            MISSING if content is MISSING else normalize_content(content)
+        )
+        if provided_content is not MISSING:
+            self._sensitivity.validate(provided_content)
+        provided_follow_up = (
+            MISSING if follow_up_at is MISSING else _aware_datetime(follow_up_at)
+        )
+        try:
+            with self._session_factory.begin() as session:
+                proposal = self._proposal(session, user_id, proposal_id)
+                final_content = (
+                    proposal.content
+                    if provided_content is MISSING
+                    else provided_content
+                )
+                self._sensitivity.validate(final_content)
+                requested_follow_up = (
+                    proposal.follow_up_at
+                    if provided_follow_up is MISSING
+                    else provided_follow_up
+                )
+                if proposal.status == "edited":
+                    return self._matching_edited_memory(
+                        session,
+                        proposal,
+                        final_content,
+                        requested_follow_up,
+                    )
+                if proposal.status != "pending":
+                    raise ProposalResolved("proposal_resolved")
+                final_follow_up = _aware_future(
+                    requested_follow_up,
+                    self._clock(),
+                )
+                proposal.content = final_content
+                proposal.follow_up_at = final_follow_up
+                proposal.status = "edited"
+                proposal.resolved_at = self._clock()
+                memory = self._new_memory(proposal)
+                session.add(memory)
+                session.flush()
+                return memory
+        except IntegrityError:
+            with self._session_factory() as session:
+                proposal = self._proposal(session, user_id, proposal_id)
+                final_content = (
+                    proposal.content
+                    if provided_content is MISSING
+                    else provided_content
+                )
+                requested_follow_up = (
+                    proposal.follow_up_at
+                    if provided_follow_up is MISSING
+                    else provided_follow_up
+                )
+                return self._matching_edited_memory(
+                    session,
+                    proposal,
+                    final_content,
+                    requested_follow_up,
+                )
 
     def update_memory(
         self,
@@ -589,6 +626,23 @@ class MemoryService:
                 CompanionMemory.proposal_id == proposal_id
             )
         ).scalar_one_or_none()
+
+    def _matching_edited_memory(
+        self,
+        session: Session,
+        proposal: MemoryProposal,
+        content: str,
+        follow_up_at: datetime | None,
+    ) -> CompanionMemory:
+        existing = self._memory_for_proposal(session, proposal.id)
+        if (
+            proposal.status == "edited"
+            and existing is not None
+            and proposal.content == content
+            and proposal.follow_up_at == follow_up_at
+        ):
+            return existing
+        raise ProposalResolved("proposal_resolved")
 
     @staticmethod
     def _new_memory(proposal: MemoryProposal) -> CompanionMemory:

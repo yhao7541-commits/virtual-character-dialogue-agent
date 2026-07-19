@@ -192,11 +192,18 @@ def test_llm_extractor_drops_only_sensitive_candidates() -> None:
         "my password is hunter2",
         "身份证号 110101199001011234",
         "医生诊断我抑郁并让我服药",
+        "我确诊了糖尿病",
+        "I have diabetes and take insulin",
         "我的性经历",
         "北京市朝阳区建国路88号3单元",
+        "I live at 123 Main Street, Springfield, IL 62704",
         "call me at 13800138000",
         "email me at me@example.com",
+        "微信号 abc12345",
+        "QQ 123456789",
         "银行卡 6222020202020202 欠债 3 万",
+        "我的工资是每月30000元",
+        "净资产200万元",
     ],
 )
 def test_sensitivity_policy_blocks_all_required_categories(content: str) -> None:
@@ -228,6 +235,36 @@ def test_create_proposals_deduplicates_within_source_message(session_factory) ->
     assert second == []
 
 
+def test_sensitive_policy_is_shared_by_all_write_entrypoints(session_factory) -> None:
+    owner, item = proposal(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    with session_factory() as session:
+        source_message_id = session.get(MemoryProposal, item.id).source_message_id
+
+    assert service.create_proposals(
+        owner.id,
+        source_message_id,
+        [
+            MemoryCandidate(
+                "preference",
+                "微信号 abc12345",
+                "stated_preference",
+                None,
+            )
+        ],
+    ) == []
+    with pytest.raises(SensitiveMemoryContent):
+        service.edit_and_approve(owner.id, item.id, content="我确诊了糖尿病")
+
+    memory = service.approve(owner.id, item.id)
+    with pytest.raises(SensitiveMemoryContent):
+        service.update_memory(
+            owner.id,
+            memory.id,
+            content="I have diabetes and take insulin",
+        )
+
+
 def test_approve_is_idempotent_and_reject_conflicts(session_factory) -> None:
     owner, item = proposal(session_factory)
     service = MemoryService(session_factory, clock=lambda: NOW)
@@ -251,6 +288,26 @@ def test_concurrent_approve_converges_on_one_memory(session_factory) -> None:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: approve(), range(2)))
+
+    assert results[0].id == results[1].id
+    with session_factory() as session:
+        assert len(session.query(CompanionMemory).all()) == 1
+
+
+def test_concurrent_identical_edit_converges_on_one_memory(session_factory) -> None:
+    owner, item = proposal(session_factory)
+    future = NOW + timedelta(days=1)
+
+    def edit():
+        return MemoryService(session_factory, clock=lambda: NOW).edit_and_approve(
+            owner.id,
+            item.id,
+            content="trip tomorrow",
+            follow_up_at=future,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: edit(), range(2)))
 
     assert results[0].id == results[1].id
     with session_factory() as session:
@@ -283,6 +340,38 @@ def test_edit_approves_and_exact_repeat_is_idempotent(session_factory) -> None:
     assert memory.follow_up_status == "pending"
     with pytest.raises(ProposalResolved):
         service.edit_and_approve(owner.id, item.id, content="different")
+
+
+def test_identical_edit_retry_remains_idempotent_after_follow_up_is_due(
+    session_factory,
+) -> None:
+    owner, item = proposal(session_factory)
+    clock = [NOW]
+    service = MemoryService(session_factory, clock=lambda: clock[0])
+    future = NOW + timedelta(minutes=5)
+    first = service.edit_and_approve(
+        owner.id,
+        item.id,
+        content="trip tomorrow",
+        follow_up_at=future,
+    )
+
+    clock[0] = future + timedelta(minutes=1)
+    repeated = service.edit_and_approve(
+        owner.id,
+        item.id,
+        content=" trip tomorrow ",
+        follow_up_at=future,
+    )
+
+    assert repeated.id == first.id
+    with pytest.raises(ProposalResolved):
+        service.edit_and_approve(
+            owner.id,
+            item.id,
+            content="different",
+            follow_up_at=future,
+        )
 
 
 def test_patch_memory_follow_up_state_machine_and_delete(session_factory) -> None:

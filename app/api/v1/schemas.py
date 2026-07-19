@@ -160,6 +160,7 @@ class MemoryPatchRequest(APIModel):
 
 class MemoryProposalResponse(APIModel):
     id: str
+    companion_id: str
     kind: str
     content: str
     reason_code: str
@@ -172,6 +173,7 @@ class MemoryProposalResponse(APIModel):
     def from_proposal(cls, proposal: MemoryProposal) -> MemoryProposalResponse:
         return cls(
             id=proposal.id,
+            companion_id=proposal.companion_id,
             kind=proposal.kind,
             content=proposal.content,
             reason_code=proposal.reason_code,
@@ -184,10 +186,13 @@ class MemoryProposalResponse(APIModel):
 
 class MemoryResponse(APIModel):
     id: str
+    companion_id: str
     kind: str
     content: str
     follow_up_at: datetime | None
     follow_up_status: str
+    follow_up_shown_at: datetime | None
+    follow_up_resolved_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
@@ -195,10 +200,13 @@ class MemoryResponse(APIModel):
     def from_memory(cls, memory: CompanionMemory) -> MemoryResponse:
         return cls(
             id=memory.id,
+            companion_id=memory.companion_id,
             kind=memory.kind,
             content=memory.content,
             follow_up_at=memory.follow_up_at,
             follow_up_status=memory.follow_up_status,
+            follow_up_shown_at=memory.follow_up_shown_at,
+            follow_up_resolved_at=memory.follow_up_resolved_at,
             created_at=memory.created_at,
             updated_at=memory.updated_at,
         )

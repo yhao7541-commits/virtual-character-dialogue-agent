@@ -112,13 +112,22 @@ def test_full_proposal_and_memory_route_flow(product_client) -> None:
     assert patched.status_code == 200
     assert patched.json()["content"] == "likes green tea"
     assert set(listed.json()["items"][0]) == {
-        "id", "kind", "content", "reason_code", "follow_up_at",
+        "id", "companion_id", "kind", "content", "reason_code", "follow_up_at",
         "status", "created_at", "resolved_at",
     }
     assert set(approved.json()) == {
-        "id", "kind", "content", "follow_up_at", "follow_up_status",
+        "id", "companion_id", "kind", "content", "follow_up_at",
+        "follow_up_status", "follow_up_shown_at", "follow_up_resolved_at",
         "created_at", "updated_at",
     }
+    assert set(patched.json()) == set(approved.json())
+    assert listed.json()["items"][0]["companion_id"] == "character_001"
+    assert approved.json()["companion_id"] == "character_001"
+    assert approved.json()["follow_up_shown_at"] is None
+    assert approved.json()["follow_up_resolved_at"] is None
+    assert "user_id" not in listed.text
+    assert "user_id" not in approved.text
+    assert "proposal_id" not in approved.text
     assert memories.json()["items"] == [patched.json()]
     assert deleted.status_code == 204
     assert client.delete(
@@ -157,6 +166,13 @@ def test_edit_reject_conflicts_validation_and_extra_forbid(product_client) -> No
 
     assert edited.status_code == 200
     assert edited.json()["content"] == "trip tomorrow"
+    assert set(edited.json()) == {
+        "id", "companion_id", "kind", "content", "follow_up_at",
+        "follow_up_status", "follow_up_shown_at", "follow_up_resolved_at",
+        "created_at", "updated_at",
+    }
+    assert "user_id" not in edited.text
+    assert "proposal_id" not in edited.text
     assert conflict.status_code == 409
     assert conflict.json() == {"detail": "proposal_resolved"}
     assert rejected.status_code == 200
