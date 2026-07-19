@@ -299,7 +299,7 @@ git commit -m "feat: build companion mode and prompt context"
 - Create: `tests/unit/test_orchestrator_product_generation.py`
 - Modify: `tests/unit/test_orchestrator_reply_flow.py`
 
-- [ ] **Step 1：写失败测试**
+- [x] **Step 1：写失败测试**
 
 注入记录型 `BaseLLMClient` 和会抛错的旧 graph，调用新方法并断言：
 
@@ -309,13 +309,13 @@ git commit -m "feat: build companion mode and prompt context"
 - 空回复报稳定错误；
 - 旧 `chat()` 行为测试保持通过。
 
-- [ ] **Step 2：确认失败**
+- [x] **Step 2：确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_orchestrator_product_generation.py tests/unit/test_orchestrator_reply_flow.py -q
 ```
 
-- [ ] **Step 3：实现最小纯生成方法**
+- [x] **Step 3：实现最小纯生成方法**
 
 新增不可变结果对象和异步方法，例如：
 
@@ -335,7 +335,7 @@ async def generate_product_reply(
 
 若底层 `generate` 为同步调用，用 `asyncio.to_thread`，不要复用 `chat()`。
 
-- [ ] **Step 4：验证并提交**
+- [x] **Step 4：验证并提交**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_orchestrator_product_generation.py tests/unit/test_orchestrator_reply_flow.py -q
