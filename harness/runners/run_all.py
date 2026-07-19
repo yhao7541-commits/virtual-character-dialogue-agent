@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from app.agent.orchestrator import AgentOrchestrator
+from app.core.config import Settings
 from harness.runners.run_memory_eval import run_memory_eval
 from harness.runners.run_rag_eval import run_rag_eval
 from harness.runners.run_skill_eval import run_skill_routing_eval
@@ -18,16 +20,17 @@ def run_all(
     agent: Any | None = None,
     report_path: Path | None = None,
 ) -> dict[str, Any]:
-    resolved_agent = agent or AgentOrchestrator()
+    resolved_agent = agent or AgentOrchestrator(settings=Settings())
+    run_id = uuid4().hex
     selected_suites = _selected_suites(suite)
     reports = {}
 
     if "memory" in selected_suites:
-        reports["memory"] = run_memory_eval(resolved_agent)
+        reports["memory"] = run_memory_eval(resolved_agent, run_id=run_id)
     if "rag" in selected_suites:
-        reports["rag"] = run_rag_eval(resolved_agent)
+        reports["rag"] = run_rag_eval(resolved_agent, run_id=run_id)
     if "skill_routing" in selected_suites:
-        reports["skill_routing"] = run_skill_routing_eval(resolved_agent)
+        reports["skill_routing"] = run_skill_routing_eval(resolved_agent, run_id=run_id)
 
     scores = {name: report["score"] for name, report in reports.items()}
     failed_cases = [

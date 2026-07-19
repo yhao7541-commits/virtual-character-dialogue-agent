@@ -5,20 +5,22 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from harness.datasets import load_cases
 from harness.metrics.rag_metrics import score_rag_suppression, score_rag_trigger
 
 
-def run_rag_eval(agent: Any) -> dict[str, Any]:
+def run_rag_eval(agent: Any, *, run_id: str | None = None) -> dict[str, Any]:
+    resolved_run_id = run_id or uuid4().hex
     cases = load_cases(Path("harness/datasets/rag_cases.yaml"))
     results = []
     for case in cases:
         result = asyncio.run(
             agent.chat(
-                user_id="harness_user",
+                user_id=f"harness_{resolved_run_id}",
                 character_id=case["character_id"],
-                conversation_id=f"harness_{case['id']}",
+                conversation_id=f"harness_{resolved_run_id}_{case['id']}",
                 message=case["user"],
             )
         )

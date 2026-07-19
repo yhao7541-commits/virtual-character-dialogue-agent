@@ -30,6 +30,16 @@
 - Staging review caught TypeScript build metadata and emitted Vite config artifacts; added targeted ignore rules and retained `web/vite.config.ts` as the source of truth.
 - Secret-shaped matches were limited to `.env.example` placeholders and an isolated non-`sk-` test fixture that does not equal the local `.env` key. No real local credential is staged. The initial full diff also exposes historical trailing whitespace/blank-EOF warnings, which are recorded instead of bulk-rewriting unrelated source.
 - Created the clean local root commit `a81b164` (`chore: establish local agent baseline`) with 198 tracked source/document files and no sensitive/runtime/generated paths.
+- Created the isolated worktree `.worktrees/commercial-companion-foundation` on branch `feature/commercial-companion-foundation`; installed runtime Python dependencies and frontend packages with `npm ci`.
+- Fresh-worktree verification initially could not import Pytest because runtime-only `requirements.txt` omits development tools. Added pinned `requirements-dev.txt` for Pytest `9.0.3` and Ruff `0.15.13`; no business code was changed.
+- `npm ci` reported three existing dependency advisories (two low, one high). Recorded them for explicit pre-launch review instead of mutating the lockfile with an automatic audit fix.
+- Isolated-worktree verification passed: Pytest `290 passed` (plus one upstream TestClient deprecation warning), Ruff passed, Harness exited `0`, and the frontend production build passed.
+- Root-cause review found the earlier Harness score `0.5` depended on the private root `.env`; the clean worktree correctly used mock defaults and exposed `memory:memory_001`. Added a failing regression test, made default Harness construction explicit with `Settings()`, and recorded the deterministic score `0.16666666666666666` with four known business failures.
+- Independent Task 0 spec review found two blockers: incomplete Python dependency locking and state reuse across Harness runs. Added the full `requirements-dev.lock` from the verified environment and a failing identity-isolation regression test.
+- Harness now creates one unique run namespace and threads it through memory, RAG, and skill suites. The targeted suite passes, Ruff passes, and two consecutive real Harness invocations produced byte-identical reports without reusing prior identities.
+- `pip install --dry-run -r requirements-dev.lock` confirmed every pinned package matches the verified environment. A transient Ruff failure was caused only by passing `requirements-dev.txt` as Python input; the corrected source-only Ruff command passes.
+- Task 0 code-quality review found one forward-looking plan issue: Task 1 added database/auth packages without updating the new lock. Revised Task 1 to regenerate `requirements-dev.lock`, verify it from a fresh isolated virtual environment, and include it in the dependency commit.
+- Task 0 passed independent specification and code-quality review after the lock/update-plan correction. Final verification before commit: Pytest `292 passed`, Ruff passed, deterministic Harness exited `0`, frontend production build passed, and `git diff --check` passed.
 
 ## 2026-05-25 - Real Provider Integration
 

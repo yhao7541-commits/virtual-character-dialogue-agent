@@ -20,8 +20,11 @@
 - Three failing integration assertions still encode the superseded synchronous RAG-route/synchronous-memory design. Current focused unit contracts instead require LLM tool-based RAG and post-reply memory extraction, so those integration fixtures need to exercise the current boundary rather than restoring the old architecture.
 - The voice frontend contract still asserts the old button copy `上传并克隆声音`; the current UI says `上传音色样本` while preserving session-scoped selection behavior.
 - A plain `memory/` ignore rule also matches the source package `app/memory/`. Runtime paths must be root-anchored as `/memory/` and `/data/` before staging the initial repository.
-- The verified Harness baseline exits `0` with score `0.5` and three expected mock-path business failures: `rag:rag_001`, `skill_routing:skill_001`, and `skill_routing:skill_002`.
+- The original root Harness result was environment-dependent because `AgentOrchestrator()` read the private root `.env`. The deterministic clean-worktree baseline explicitly uses `Settings()`, exits `0` with score `0.16666666666666666`, and records four expected mock-path business failures: `memory:memory_001`, `rag:rag_001`, `skill_routing:skill_001`, and `skill_routing:skill_002`.
 - Initial staging also exposed generated TypeScript build metadata and emitted Vite config files. `*.tsbuildinfo`, `/web/vite.config.js`, and `/web/vite.config.d.ts` are build artifacts and must stay out of the baseline commit.
+- A fresh worktree cannot reproduce the test commands from `requirements.txt` alone because Pytest and Ruff were only present in the original local virtual environment. `requirements-dev.txt` records direct development intent, while `requirements-dev.lock` freezes the full verified Python dependency closure.
+- `npm ci` reproduces the current lockfile but reports three existing dependency vulnerabilities (two low, one high). Do not run an unreviewed `npm audit fix`; assess and upgrade deliberately before public launch.
+- Default Harness runs now generate disjoint user and conversation identities per invocation. Two consecutive real runs produced byte-identical reports while avoiding all prior static IDs; generated files remain under ignored `data/`.
 
 ## 2026-05-25
 

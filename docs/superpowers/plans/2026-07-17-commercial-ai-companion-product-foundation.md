@@ -48,6 +48,8 @@
 
 - `.gitignore`：排除密钥、用户数据、构建产物和工作树。
 - `requirements.txt`：增加 SQLAlchemy、Alembic、pwdlib/Argon2。
+- `requirements-dev.txt`：声明运行时依赖与直接开发工具。
+- `requirements-dev.lock`：固定经 Windows/Python 3.13 基线验证的完整 Python 依赖闭包。
 - `app/core/config.py`：增加认证、注册、开发路由和数据库配置。
 - `app/main.py`：注入数据库 Session Factory，注册 `/api/v1`，按环境限制旧路由。
 - `web/src/App.tsx`：切换到认证/新用户引导/产品首页流程。
@@ -150,7 +152,7 @@ git status --short --ignored
 npm run build --prefix web
 ```
 
-预期：Pytest、Ruff 和前端构建以退出码 `0` 完成。Harness 命令也必须以退出码 `0` 完成；当前实际基线分数为 `0.5`，失败用例为 `rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`。保存其真实分数和失败用例作为基线。只有命令非零退出、测试/构建失败，或 Harness 相比该基线出现新增失败时才停止实现。
+预期：Pytest、Ruff 和前端构建以退出码 `0` 完成。Harness 命令也必须以退出码 `0` 完成。Harness 默认显式使用不读取本地 `.env` 的 `Settings()`，干净工作树实际基线分数为 `0.16666666666666666`，失败用例为 `memory:memory_001`、`rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`。保存其真实分数和失败用例作为基线。只有命令非零退出、测试/构建失败，或 Harness 相比该基线出现新增失败时才停止实现。
 
 - [x] **Step 5：创建基线提交**
 
@@ -167,7 +169,7 @@ git commit -m "chore: establish local agent baseline"
 
 预期：两条敏感路径/密钥检查没有可疑输出，当前实施改动的 `git diff --cached --check` 通过；提交中没有 `.env`、`data/`、根目录 `memory/`、日志、音频、音色、数据库或虚拟环境。由于这是无历史仓库的第一次提交，全量 `git diff --cached --check` 会把既有文件的尾部空行也视作新增告警；记录该基线但不为此批量改写无关源文件。若敏感检查输出任何无法确认是示例/测试占位符的文件名，先取消暂存并检查该文件，不得直接提交。
 
-- [ ] **Step 6：按 using-git-worktrees 流程创建功能工作树**
+- [x] **Step 6：按 using-git-worktrees 流程创建功能工作树**
 
 候选分支：
 
@@ -185,8 +187,8 @@ git check-ignore .worktrees
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm install --prefix web
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.lock
+npm ci --prefix web
 ```
 
 然后重新执行 Pytest、Ruff、Harness 和前端构建基线。新工作树不得假设根目录的 `.venv` 或 `web/node_modules` 会自动存在。
@@ -198,6 +200,7 @@ npm install --prefix web
 **文件：**
 
 - 修改：`requirements.txt`
+- 修改：`requirements-dev.lock`
 - 修改：`app/core/config.py`
 - 修改：`.env.example`
 - 新建：`tests/unit/test_product_config.py`
@@ -245,6 +248,8 @@ alembic>=1.13,<2
 pwdlib[argon2]>=0.2,<1
 ```
 
+安装直接依赖后，使用已验证环境的完整 `pip freeze` 结果同步替换 `requirements-dev.lock`；锁文件必须包含 SQLAlchemy、Alembic、pwdlib、argon2-cffi 及其确切传递依赖版本。
+
 `Settings` 增加：
 
 ```python
@@ -265,16 +270,19 @@ allow_unsafe_developer_routes: bool = False
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_product_config.py tests/unit/test_config_loading.py -v
 .\.venv\Scripts\python.exe -m ruff check app/core/config.py tests/unit/test_product_config.py
+python -m venv data/lock-check-venv
+.\data\lock-check-venv\Scripts\python.exe -m pip install -r requirements-dev.lock
+.\data\lock-check-venv\Scripts\python.exe -c "import alembic, pwdlib, sqlalchemy"
 ```
 
-预期：新增和现有配置测试全部通过。
+预期：新增和现有配置测试全部通过；全新隔离虚拟环境能只依赖 `requirements-dev.lock` 安装并导入三个新运行时库。
 
-`requirements.txt` 继续作为本项目依赖安装来源；现有 `uv.lock` 不包含项目依赖，本阶段不把它宣称为可复现依赖锁。README 中必须明确这一点。
+`requirements.txt` 继续表达直接运行时依赖范围，`requirements-dev.lock` 是本项目当前可复现的完整开发依赖锁；现有 `uv.lock` 不包含项目依赖，不得把它宣称为有效依赖锁。README 中必须明确这一点。
 
 - [ ] **Step 5：提交**
 
 ```powershell
-git add requirements.txt app/core/config.py .env.example tests/unit/test_product_config.py
+git add requirements.txt requirements-dev.lock app/core/config.py .env.example tests/unit/test_product_config.py
 git commit -m "feat: add commercial product configuration"
 ```
 
