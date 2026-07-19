@@ -74,6 +74,8 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [followUpSyncError, setFollowUpSyncError] = useState<string | null>(null);
+  const [syncingFollowUp, setSyncingFollowUp] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const generationRef = useRef(0);
@@ -152,17 +154,7 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
         setFollowUpMemoryId(null);
       }
 
-      try {
-        const due = await listDueFollowUps();
-        if (!isCurrent(generation, accountId, activeConversation.id)) return;
-        if (due.items[0]) {
-          const shown = await showFollowUp(due.items[0].id);
-          if (!isCurrent(generation, accountId, activeConversation.id)) return;
-          setFollowUp(shown);
-        }
-      } catch {
-        // A follow-up is visible only after the server confirms "show".
-      }
+      await syncDueFollowUp(generation, accountId, activeConversation.id);
     } catch (caught) {
       if (!isCurrent(generation, accountId)) return;
       setError(errorMessage(caught, "聊天暂时无法加载，请稍后重试。"));
@@ -190,6 +182,47 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
     }
   }, [messages, sending]);
 
+  async function syncDueFollowUp(
+    generation: number,
+    accountId: string,
+    conversationId: string
+  ) {
+    if (!isCurrent(generation, accountId, conversationId)) return;
+    setSyncingFollowUp(true);
+    setFollowUp(null);
+    try {
+      const due = await listDueFollowUps();
+      if (!isCurrent(generation, accountId, conversationId)) return;
+      if (!due.items[0]) {
+        setFollowUpSyncError(null);
+        return;
+      }
+      const shown = await showFollowUp(due.items[0].id);
+      if (!isCurrent(generation, accountId, conversationId)) return;
+      setFollowUpSyncError(null);
+      setFollowUp(shown);
+    } catch (caught) {
+      if (!isCurrent(generation, accountId, conversationId)) return;
+      setFollowUp(null);
+      if (!(caught instanceof ApiError && caught.status === 401)) {
+        setFollowUpSyncError("回访暂时同步失败，请稍后重试。");
+      }
+    } finally {
+      if (isCurrent(generation, accountId, conversationId)) {
+        setSyncingFollowUp(false);
+      }
+    }
+  }
+
+  function retryFollowUpSync() {
+    if (!conversation) return;
+    void syncDueFollowUp(
+      generationRef.current,
+      user.id,
+      conversation.id
+    );
+  }
+
   async function handleLogout() {
     const generation = generationRef.current;
     const accountId = user.id;
@@ -197,15 +230,13 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
     setLoggingOut(true);
     try {
       await logout();
-      if (!isCurrent(generation, accountId, conversationId)) return;
     } catch (caught) {
-      if (!isCurrent(generation, accountId, conversationId)) return;
-      setError(errorMessage(caught, "退出失败，请稍后重试。"));
-    } finally {
       if (isCurrent(generation, accountId, conversationId)) {
-        clearAuth();
+        setError(errorMessage(caught, "退出失败，请稍后重试。"));
         setLoggingOut(false);
       }
+    } finally {
+      clearAuth();
     }
   }
 
@@ -422,6 +453,19 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
               </div>
               <p className="side-hint">只影响下一次发送，选中后可再次点击取消。</p>
             </div>
+
+            {followUpSyncError ? (
+              <div className="follow-up-sync-error" role="status">
+                <p>{followUpSyncError}</p>
+                <button
+                  disabled={syncingFollowUp}
+                  onClick={retryFollowUpSync}
+                  type="button"
+                >
+                  {syncingFollowUp ? "正在同步…" : "重新同步回访"}
+                </button>
+              </div>
+            ) : null}
 
             {followUp ? (
               <article className="follow-up-card">

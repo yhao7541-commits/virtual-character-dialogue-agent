@@ -222,7 +222,8 @@ def test_product_chat_guards_async_state_by_generation_and_identity() -> None:
     logout_end = product_home.index("async function loadOlderMessages")
     logout_flow = product_home[logout_start:logout_end]
     assert "const generation = generationRef.current" in logout_flow
-    assert "if (!isCurrent(" in logout_flow
+    assert "if (isCurrent(" in logout_flow
+    assert "finally {\n      clearAuth();" in logout_flow
     assert "async function handleSubmit" not in product_home
     assert "generation={generationRef.current}" in product_home
     proposal_start = product_home.index("function ProposalCard")
@@ -236,9 +237,24 @@ def test_product_chat_guards_async_state_by_generation_and_identity() -> None:
 def test_due_follow_up_is_rendered_only_after_show_succeeds() -> None:
     product_home = source("pages/ProductHomePage.tsx")
 
-    show_index = product_home.index("await showFollowUp")
-    render_state_index = product_home.index("setFollowUp", show_index)
-    assert show_index < render_state_index
+    sync_start = product_home.index("async function syncDueFollowUp")
+    sync_end = product_home.index("async function handleLogout")
+    sync_flow = product_home[sync_start:sync_end]
+    assert "await listDueFollowUps()" in sync_flow
+    show_index = sync_flow.index("await showFollowUp")
+    clear_error_index = sync_flow.index("setFollowUpSyncError(null)", show_index)
+    render_state_index = sync_flow.index("setFollowUp(shown)", show_index)
+    assert show_index < clear_error_index < render_state_index
+    request_start = sync_flow.index("setSyncingFollowUp(true)")
+    due_request = sync_flow.index("await listDueFollowUps()")
+    assert "setFollowUpSyncError(null)" not in sync_flow[request_start:due_request]
+    assert "setFollowUp(null)" in sync_flow
+    assert "setFollowUpSyncError(null)" in sync_flow
+    assert "caught.status === 401" in sync_flow
+    assert "回访暂时同步失败，请稍后重试。" in product_home
+    assert "重新同步回访" in product_home
+    assert "retryFollowUpSync" in product_home
+    assert "followUpSyncError ? (" in product_home
     assert "followUp ? (" in product_home
     assert "followUpMemoryId" in product_home
     assert "inputRef.current?.focus()" in product_home
