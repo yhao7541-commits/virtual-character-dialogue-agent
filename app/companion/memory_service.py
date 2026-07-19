@@ -343,68 +343,84 @@ class MemoryService:
         source_message_id: str,
         candidates: list[MemoryCandidate],
     ) -> list[MemoryProposal]:
-        created = []
         with self._session_factory.begin() as session:
-            valid_source = session.execute(
-                select(Message.id)
-                .join(Conversation, Conversation.id == Message.conversation_id)
-                .where(
-                    Message.id == source_message_id,
-                    Message.role == "user",
-                    Conversation.user_id == user_id,
-                    Conversation.companion_id == COMPANION_ID,
+            return self.create_proposals_in_session(
+                session,
+                user_id,
+                source_message_id,
+                candidates,
+            )
+
+    def create_proposals_in_session(
+        self,
+        session: Session,
+        user_id: str,
+        source_message_id: str,
+        candidates: list[MemoryCandidate],
+    ) -> list[MemoryProposal]:
+        """Validate and add proposals without committing the caller's transaction."""
+        valid_source = session.execute(
+            select(Message.id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .where(
+                Message.id == source_message_id,
+                Message.role == "user",
+                Conversation.user_id == user_id,
+                Conversation.companion_id == COMPANION_ID,
+            )
+        ).scalar_one_or_none()
+        if valid_source is None:
+            raise InvalidMemorySource("invalid_memory_source")
+        seen = {
+            (
+                kind,
+                content,
+                follow_up_at.astimezone(UTC) if follow_up_at else None,
+            )
+            for kind, content, follow_up_at in session.execute(
+                select(
+                    MemoryProposal.kind,
+                    MemoryProposal.content,
+                    MemoryProposal.follow_up_at,
+                ).where(
+                    MemoryProposal.user_id == user_id,
+                    MemoryProposal.companion_id == COMPANION_ID,
+                    MemoryProposal.source_message_id == source_message_id,
                 )
-            ).scalar_one_or_none()
-            if valid_source is None:
-                raise InvalidMemorySource("invalid_memory_source")
-            seen = {
-                (
-                    kind,
-                    content,
-                    follow_up_at.astimezone(UTC) if follow_up_at else None,
+            )
+        }
+        created = []
+        for candidate in candidates:
+            content = normalize_content(candidate.content)
+            if self._sensitivity.is_sensitive(content):
+                continue
+            follow_up_at = _aware_future(candidate.follow_up_at, self._clock())
+            if (
+                candidate.kind not in _KINDS
+                or candidate.reason_code not in _REASONS
+                or candidate.kind not in _REASONS[candidate.reason_code]
+                or (
+                    candidate.reason_code in {"future_event", "explicit_follow_up"}
+                    and follow_up_at is None
                 )
-                for kind, content, follow_up_at in session.execute(
-                    select(
-                        MemoryProposal.kind,
-                        MemoryProposal.content,
-                        MemoryProposal.follow_up_at,
-                    ).where(
-                        MemoryProposal.user_id == user_id,
-                        MemoryProposal.companion_id == COMPANION_ID,
-                        MemoryProposal.source_message_id == source_message_id,
-                    )
-                )
-            }
-            for candidate in candidates:
-                content = normalize_content(candidate.content)
-                if self._sensitivity.is_sensitive(content):
-                    continue
-                follow_up_at = _aware_future(candidate.follow_up_at, self._clock())
-                if (
-                    candidate.kind not in _KINDS
-                    or candidate.reason_code not in _REASONS
-                    or candidate.kind not in _REASONS[candidate.reason_code]
-                    or (
-                        candidate.reason_code in {"future_event", "explicit_follow_up"}
-                        and follow_up_at is None
-                    )
-                ):
-                    continue
-                key = (candidate.kind, content, follow_up_at)
-                if key in seen:
-                    continue
-                seen.add(key)
-                proposal = MemoryProposal(
-                    user_id=user_id,
-                    companion_id=COMPANION_ID,
-                    source_message_id=source_message_id,
-                    kind=candidate.kind,
-                    content=content,
-                    reason_code=candidate.reason_code,
-                    follow_up_at=follow_up_at,
-                )
-                session.add(proposal)
-                created.append(proposal)
+            ):
+                continue
+            key = (candidate.kind, content, follow_up_at)
+            if key in seen:
+                continue
+            seen.add(key)
+            proposal = MemoryProposal(
+                user_id=user_id,
+                companion_id=COMPANION_ID,
+                source_message_id=source_message_id,
+                kind=candidate.kind,
+                content=content,
+                reason_code=candidate.reason_code,
+                follow_up_at=follow_up_at,
+            )
+            session.add(proposal)
+            created.append(proposal)
+        session.flush()
         return created
 
     def list_proposals(

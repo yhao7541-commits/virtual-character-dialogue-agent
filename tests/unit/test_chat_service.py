@@ -1,0 +1,487 @@
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Barrier
+
+import pytest
+from langchain_core.messages import HumanMessage
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.agent.orchestrator import ProductGeneration
+from app.companion.chat_service import (
+    ChatRequestConflict,
+    ChatRequestFailed,
+    ChatRequestInProgress,
+    ChatService,
+    ConversationNotFound,
+    ConversationUnavailable,
+    FollowUpUnavailable,
+    OnboardingRequired,
+)
+from app.companion.constants import CompanionPersona
+from app.companion.memory_service import MemoryCandidate
+from app.companion.modes import SupportModeClassification
+from app.db.base import Base
+from app.db.models import (
+    ChatRequest,
+    CompanionMemory,
+    Conversation,
+    MemoryProposal,
+    Message,
+    User,
+)
+from app.db.session import create_session_factory
+
+
+NOW = datetime(2026, 7, 19, 12, tzinfo=UTC)
+
+
+class RecordingClassifier:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def classify(self, text: str) -> SupportModeClassification:
+        self.calls.append(text)
+        return SupportModeClassification("comfort", "sad", 0.9, "inferred")
+
+
+class RecordingGenerator:
+    def __init__(self, result: ProductGeneration | Exception | None = None) -> None:
+        self.result = result or ProductGeneration("reply", 12, "mock", "test-model")
+        self.calls: list[list] = []
+
+    async def generate_product_reply(self, messages: list):
+        self.calls.append(messages)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class RecordingExtractor:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def extract(self, user_message: str, assistant_reply: str):
+        self.calls.append((user_message, assistant_reply))
+        return [MemoryCandidate("emotion", user_message, "emotion_context", None)]
+
+
+@pytest.fixture
+def session_factory(tmp_path: Path) -> sessionmaker[Session]:
+    factory = create_session_factory(f"sqlite:///{(tmp_path / 'chat.db').as_posix()}")
+    engine = factory.kw["bind"]
+    Base.metadata.create_all(engine)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def seed(session_factory, *, email="owner@example.com", onboarded=True):
+    with session_factory.begin() as session:
+        user = User(
+            email_normalized=email,
+            password_hash="hash",
+            support_preference="listen" if onboarded else None,
+            ai_disclosure_acknowledged_at=NOW if onboarded else None,
+        )
+        session.add(user)
+        session.flush()
+        conversation = Conversation(
+            user_id=user.id,
+            companion_id="character_001",
+        )
+        session.add(conversation)
+    return user, conversation
+
+
+def service(
+    session_factory,
+    *,
+    generator=None,
+    extractor=None,
+    memory_service=None,
+    timeout=300,
+):
+    classifier = RecordingClassifier()
+    reply_generator = generator or RecordingGenerator()
+    proposal_extractor = extractor or RecordingExtractor()
+    instance = ChatService(
+        session_factory,
+        classifier=classifier,
+        reply_generator=reply_generator,
+        extractor=proposal_extractor,
+        persona=CompanionPersona(
+            id="character_001",
+            display_name="Yun Ling",
+            profile="profile",
+            personality="kind",
+            speaking_style="brief",
+            boundaries="AI",
+        ),
+        clock=lambda: NOW,
+        memory_service=memory_service,
+        timeout_seconds=timeout,
+        confidence_threshold=0.65,
+    )
+    return instance, classifier, reply_generator, proposal_extractor
+
+
+def run_chat(instance, user, conversation, request_id="00000000-0000-0000-0000-000000000001", **values):
+    return asyncio.run(
+        instance.chat(
+            user_id=user.id,
+            conversation_id=conversation.id,
+            request_id=request_id,
+            message=values.pop("message", "  I feel tired  "),
+            **values,
+        )
+    )
+
+
+def test_success_is_atomic_and_replay_does_not_regenerate(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, classifier, generator, extractor = service(session_factory)
+
+    first = run_chat(instance, user, conversation)
+    replay = run_chat(instance, user, conversation)
+
+    assert replay.request_id == first.request_id
+    assert replay.user_message.id == first.user_message.id
+    assert replay.assistant_message.id == first.assistant_message.id
+    assert [item.id for item in replay.memory_proposals] == [
+        item.id for item in first.memory_proposals
+    ]
+    assert first.support_mode == "comfort"
+    assert first.support_mode_source == "inferred"
+    assert first.user_message.content == "I feel tired"
+    assert first.assistant_message.content == "reply"
+    assert len(first.memory_proposals) == 1
+    assert classifier.calls == ["I feel tired"]
+    assert len(generator.calls) == 1
+    assert extractor.calls == [("I feel tired", "reply")]
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Message)) == 2
+        assert session.scalar(select(func.count()).select_from(MemoryProposal)) == 1
+        request = session.scalar(select(ChatRequest))
+        assert request.status == "succeeded"
+
+
+def test_request_override_wins_and_current_input_is_last_once(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, classifier, generator, _ = service(session_factory)
+
+    result = run_chat(instance, user, conversation, support_mode="problem_solve")
+
+    assert result.support_mode_source == "request_override"
+    assert classifier.calls == []
+    current = [
+        message
+        for message in generator.calls[0]
+        if isinstance(message, HumanMessage) and message.content == "I feel tired"
+    ]
+    assert len(current) == 1
+    assert generator.calls[0][-1].content == "I feel tired"
+
+
+def test_same_request_id_with_different_fingerprint_conflicts(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(session_factory)
+    run_chat(instance, user, conversation)
+
+    with pytest.raises(ChatRequestConflict, match="request_id_conflict"):
+        run_chat(instance, user, conversation, message="different")
+
+    assert len(generator.calls) == 1
+
+
+def test_existing_fresh_and_stale_in_progress_are_stable(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(session_factory, timeout=300)
+    fingerprint = instance.request_fingerprint(
+        conversation.id, "I feel tired", None, None
+    )
+    with session_factory.begin() as session:
+        session.add(
+            ChatRequest(
+                user_id=user.id,
+                request_id="00000000-0000-0000-0000-000000000001",
+                request_fingerprint=fingerprint,
+                conversation_id=conversation.id,
+                support_mode_source="error_fallback",
+                status="in_progress",
+                created_at=NOW - timedelta(seconds=299),
+            )
+        )
+
+    with pytest.raises(ChatRequestInProgress, match="request_in_progress"):
+        run_chat(instance, user, conversation)
+    with session_factory.begin() as session:
+        request = session.scalar(select(ChatRequest))
+        request.created_at = NOW - timedelta(seconds=300)
+    with pytest.raises(ChatRequestFailed, match="request_abandoned"):
+        run_chat(instance, user, conversation)
+    with pytest.raises(ChatRequestFailed, match="request_abandoned"):
+        run_chat(instance, user, conversation)
+    assert generator.calls == []
+
+
+def test_provider_failure_writes_no_turn_and_replays_failure(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    generator = RecordingGenerator(RuntimeError("secret provider details"))
+    instance, _, _, extractor = service(session_factory, generator=generator)
+
+    with pytest.raises(ChatRequestFailed, match="reply_provider_failed"):
+        run_chat(instance, user, conversation)
+    with pytest.raises(ChatRequestFailed, match="reply_provider_failed"):
+        run_chat(instance, user, conversation)
+
+    assert len(generator.calls) == 1
+    assert extractor.calls == []
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Message)) == 0
+        assert session.scalar(select(ChatRequest).where(ChatRequest.user_id == user.id)).status == "failed"
+
+
+def test_conversation_owner_is_not_disclosed(session_factory) -> None:
+    owner, conversation = seed(session_factory)
+    stranger, _ = seed(session_factory, email="stranger@example.com")
+    instance, _, generator, _ = service(session_factory)
+
+    with pytest.raises(ConversationNotFound, match="conversation_not_found"):
+        run_chat(instance, stranger, conversation)
+
+    assert generator.calls == []
+
+
+def test_onboarding_fixed_companion_and_archived_guards(session_factory) -> None:
+    incomplete, incomplete_conversation = seed(
+        session_factory,
+        email="incomplete@example.com",
+        onboarded=False,
+    )
+    instance, _, generator, _ = service(session_factory)
+    with pytest.raises(OnboardingRequired, match="onboarding_required"):
+        run_chat(instance, incomplete, incomplete_conversation)
+
+    owner, conversation = seed(session_factory, email="guarded@example.com")
+    with session_factory.begin() as session:
+        session.get(Conversation, conversation.id).companion_id = "other"
+    with pytest.raises(ConversationNotFound, match="conversation_not_found"):
+        run_chat(instance, owner, conversation)
+
+    with session_factory.begin() as session:
+        stored = session.get(Conversation, conversation.id)
+        stored.companion_id = "character_001"
+        stored.status = "archived"
+    with pytest.raises(ConversationUnavailable, match="conversation_unavailable"):
+        run_chat(instance, owner, conversation)
+    assert generator.calls == []
+
+
+def test_follow_up_must_be_due_and_available(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    follow_up = seed_due_follow_up(session_factory, user, conversation)
+    with session_factory.begin() as session:
+        stored = session.get(CompanionMemory, follow_up.id)
+        stored.follow_up_at = NOW + timedelta(minutes=1)
+    instance, _, generator, _ = service(session_factory)
+
+    with pytest.raises(FollowUpUnavailable, match="follow_up_unavailable"):
+        run_chat(instance, user, conversation, follow_up_memory_id=follow_up.id)
+
+    assert generator.calls == []
+
+
+def test_concurrent_same_request_only_one_worker_generates(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(session_factory)
+    start = Barrier(2)
+
+    def invoke():
+        start.wait(timeout=5)
+        try:
+            return run_chat(instance, user, conversation)
+        except ChatRequestInProgress as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: invoke(), range(2)))
+
+    assert len(generator.calls) == 1
+    assert any(getattr(item, "assistant_message", None) is not None for item in results)
+    assert all(
+        getattr(item, "assistant_message", None) is not None
+        or item == "request_in_progress"
+        for item in results
+    )
+
+
+def seed_due_follow_up(session_factory, user, conversation, *, content="due event"):
+    with session_factory.begin() as session:
+        source = Message(
+            conversation_id=conversation.id,
+            role="user",
+            content=content,
+            created_at=NOW - timedelta(days=2),
+        )
+        session.add(source)
+        session.flush()
+        proposal = MemoryProposal(
+            user_id=user.id,
+            companion_id="character_001",
+            source_message_id=source.id,
+            kind="follow_up",
+            content=content,
+            reason_code="explicit_follow_up",
+            follow_up_at=NOW - timedelta(minutes=1),
+            status="approved",
+        )
+        session.add(proposal)
+        session.flush()
+        memory = CompanionMemory(
+            user_id=user.id,
+            companion_id="character_001",
+            proposal_id=proposal.id,
+            kind="follow_up",
+            content=content,
+            follow_up_at=proposal.follow_up_at,
+            follow_up_status="shown",
+            updated_at=NOW - timedelta(days=1),
+        )
+        session.add(memory)
+    return memory
+
+
+def test_due_follow_up_is_independent_context_and_completes_only_on_success(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+    follow_up = seed_due_follow_up(session_factory, user, conversation)
+    with session_factory.begin() as session:
+        source = session.scalar(
+            select(Message).where(Message.conversation_id == conversation.id)
+        )
+        for index in range(8):
+            proposal = MemoryProposal(
+                user_id=user.id,
+                companion_id="character_001",
+                source_message_id=source.id,
+                kind="preference",
+                content=f"newer memory {index}",
+                reason_code="stated_preference",
+                status="approved",
+            )
+            session.add(proposal)
+            session.flush()
+            session.add(
+                CompanionMemory(
+                    user_id=user.id,
+                    companion_id="character_001",
+                    proposal_id=proposal.id,
+                    kind="preference",
+                    content=proposal.content,
+                    updated_at=NOW + timedelta(seconds=index),
+                )
+            )
+    instance, _, generator, _ = service(session_factory)
+
+    run_chat(instance, user, conversation, follow_up_memory_id=follow_up.id)
+
+    assert any("due event" in str(item.content) for item in generator.calls[0])
+    with session_factory() as session:
+        stored = session.get(CompanionMemory, follow_up.id)
+        assert stored.follow_up_status == "completed"
+        assert stored.follow_up_resolved_at == NOW
+
+
+def test_provider_failure_does_not_complete_follow_up(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    follow_up = seed_due_follow_up(session_factory, user, conversation)
+    instance, _, _, _ = service(
+        session_factory,
+        generator=RecordingGenerator(RuntimeError("down")),
+    )
+
+    with pytest.raises(ChatRequestFailed, match="reply_provider_failed"):
+        run_chat(instance, user, conversation, follow_up_memory_id=follow_up.id)
+
+    with session_factory() as session:
+        stored = session.get(CompanionMemory, follow_up.id)
+        assert stored.follow_up_status == "shown"
+        assert stored.follow_up_resolved_at is None
+
+
+def test_context_uses_only_latest_sixteen_committed_messages(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    with session_factory.begin() as session:
+        for index in range(18):
+            session.add(
+                Message(
+                    conversation_id=conversation.id,
+                    role="user" if index % 2 == 0 else "assistant",
+                    content=f"history-{index}",
+                    created_at=NOW - timedelta(minutes=18 - index),
+                )
+            )
+    instance, _, generator, _ = service(session_factory)
+
+    run_chat(instance, user, conversation)
+
+    contents = [str(item.content) for item in generator.calls[0]]
+    assert "history-0" not in contents
+    assert "history-1" not in contents
+    assert contents[-17:-1] == [f"history-{index}" for index in range(2, 18)]
+    assert contents[-1] == "I feel tired"
+
+
+def test_final_persistence_failure_never_returns_generated_text(session_factory) -> None:
+    user, conversation = seed(session_factory)
+
+    class FailingMemoryService:
+        def create_proposals_in_session(self, session, user_id, source_id, candidates):
+            raise RuntimeError("database write failed")
+
+    instance, _, generator, _ = service(
+        session_factory,
+        memory_service=FailingMemoryService(),
+    )
+
+    with pytest.raises(ChatRequestFailed, match="persistence_failed"):
+        run_chat(instance, user, conversation)
+
+    assert len(generator.calls) == 1
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Message)) == 0
+        request = session.scalar(select(ChatRequest))
+        assert request.status == "failed"
+        assert request.failure_code == "persistence_failed"
+
+
+def test_invalid_extracted_candidates_are_dropped_without_losing_reply(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+
+    class UnsafeExtractor:
+        def extract(self, user_message, assistant_reply):
+            return [
+                MemoryCandidate(
+                    "follow_up",
+                    user_message,
+                    "explicit_follow_up",
+                    NOW - timedelta(minutes=1),
+                ),
+                MemoryCandidate("emotion", "not grounded", "emotion_context", None),
+            ]
+
+    instance, _, _, _ = service(session_factory, extractor=UnsafeExtractor())
+
+    result = run_chat(instance, user, conversation)
+
+    assert result.assistant_message.content == "reply"
+    assert result.memory_proposals == []

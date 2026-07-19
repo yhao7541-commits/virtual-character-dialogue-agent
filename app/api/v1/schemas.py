@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
@@ -9,6 +10,13 @@ from app.db.models import CompanionMemory, Conversation, MemoryProposal, Message
 
 
 SupportPreference = Literal["listen", "comfort", "problem_solve"]
+SupportModeSource = Literal[
+    "request_override",
+    "explicit_text",
+    "inferred",
+    "preference_fallback",
+    "error_fallback",
+]
 
 
 class APIModel(BaseModel):
@@ -148,6 +156,19 @@ class MessagePageResponse(APIModel):
     next_cursor: str | None
 
 
+class CompanionChatRequest(APIModel):
+    conversation_id: UUID
+    request_id: UUID
+    message: str = Field(min_length=1, max_length=4000)
+    support_mode: SupportPreference | None = None
+    follow_up_memory_id: UUID | None = None
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def normalize_message(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
 class MemoryProposalPatchRequest(APIModel):
     content: str | None = None
     follow_up_at: str | None = None
@@ -182,6 +203,16 @@ class MemoryProposalResponse(APIModel):
             created_at=proposal.created_at,
             resolved_at=proposal.resolved_at,
         )
+
+
+class CompanionChatResponse(APIModel):
+    request_id: str
+    conversation_id: str
+    support_mode: Literal["listen", "comfort", "problem_solve", "neutral"]
+    support_mode_source: SupportModeSource
+    user_message: MessageResponse
+    assistant_message: MessageResponse
+    memory_proposals: list[MemoryProposalResponse]
 
 
 class MemoryResponse(APIModel):

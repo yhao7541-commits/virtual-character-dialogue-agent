@@ -348,6 +348,25 @@ def test_create_proposals_deduplicates_within_source_message(session_factory) ->
     assert second == []
 
 
+def test_create_proposals_in_session_uses_callers_transaction(session_factory) -> None:
+    owner, message = seed(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+
+    with session_factory.begin() as session:
+        created = service.create_proposals_in_session(
+            session,
+            owner.id,
+            message.id,
+            [MemoryCandidate("emotion", "source", "emotion_context", None)],
+        )
+        assert len(created) == 1
+        assert session.scalar(select(func.count()).select_from(MemoryProposal)) == 1
+        session.rollback()
+
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(MemoryProposal)) == 0
+
+
 def test_create_proposals_rejects_cross_owner_source_message(session_factory) -> None:
     owner, message = seed(session_factory)
     stranger, _ = seed(session_factory, "stranger-source@example.com")
