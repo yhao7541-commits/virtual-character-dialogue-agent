@@ -422,7 +422,7 @@ git commit -m "feat: add user-approved companion memories"
 - Create: `tests/unit/test_follow_up_service.py`
 - Create: `tests/integration/test_v1_follow_up_api.py`
 
-- [ ] **Step 1：写失败测试**
+- [x] **Step 1：写失败测试**
 
 覆盖：
 
@@ -433,13 +433,13 @@ git commit -m "feat: add user-approved companion memories"
 - `dismiss: pending|shown -> dismissed`，重复 dismiss 幂等；
 - 跨用户/跨角色为 `404`，相反终态动作 `409 follow_up_resolved`。
 
-- [ ] **Step 2：确认失败**
+- [x] **Step 2：确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_follow_up_service.py tests/integration/test_v1_follow_up_api.py -q
 ```
 
-- [ ] **Step 3：实现服务和三个接口**
+- [x] **Step 3：实现服务和三个接口**
 
 ```text
 GET  /api/v1/follow-ups/due?limit=1
@@ -449,7 +449,7 @@ POST /api/v1/follow-ups/{memory_id}/dismiss
 
 继续回访不增加独立接口，只由聊天请求携带 `follow_up_memory_id`。
 
-- [ ] **Step 4：验证并提交**
+- [x] **Step 4：验证并提交**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_follow_up_service.py tests/integration/test_v1_follow_up_api.py -q
