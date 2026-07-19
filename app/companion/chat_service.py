@@ -7,13 +7,13 @@ import hashlib
 import json
 import unicodedata
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
 
 from langchain_core.messages import BaseMessage
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.orchestrator import ProductGeneration
@@ -92,14 +92,39 @@ class ChatRequestFailed(ChatError):
 
 
 @dataclass(frozen=True)
+class MessageSnapshot:
+    id: str
+    conversation_id: str
+    role: str
+    content: str
+    support_mode: str | None
+    risk_level: str | None
+    response_source: str | None
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class MemoryProposalSnapshot:
+    id: str
+    companion_id: str
+    kind: str
+    content: str
+    reason_code: str
+    follow_up_at: datetime | None
+    status: str
+    created_at: datetime
+    resolved_at: datetime | None
+
+
+@dataclass(frozen=True)
 class ChatResult:
     request_id: str
     conversation_id: str
     support_mode: str
     support_mode_source: SupportModeSource
-    user_message: Message
-    assistant_message: Message
-    memory_proposals: list[MemoryProposal]
+    user_message: MessageSnapshot
+    assistant_message: MessageSnapshot
+    memory_proposals: list[MemoryProposalSnapshot]
 
 
 class ChatService:
@@ -193,13 +218,23 @@ class ChatService:
             follow_up_memory_id,
         )
 
-        preference = self._start_request(
-            user_id=user_id,
-            conversation_id=conversation_id,
-            request_id=request_id,
-            fingerprint=fingerprint,
-            follow_up_memory_id=follow_up_memory_id,
-        )
+        try:
+            preference = await asyncio.to_thread(
+                self._start_request,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                request_id=request_id,
+                fingerprint=fingerprint,
+                follow_up_memory_id=follow_up_memory_id,
+            )
+        except DBAPIError:
+            await self._best_effort_mark_failed(
+                user_id,
+                request_id,
+                fingerprint,
+                "persistence_failed",
+            )
+            raise ChatRequestFailed("persistence_failed") from None
         if isinstance(preference, ChatResult):
             return preference
 
@@ -211,18 +246,33 @@ class ChatService:
             classifier=self._classifier,
             settings=self._mode_settings,
         )
-        context = self._load_context(
-            user_id,
-            conversation_id,
-            follow_up_memory_id,
-            classification.mode,
-            message,
-        )
+        try:
+            context = await asyncio.to_thread(
+                self._load_context,
+                user_id,
+                conversation_id,
+                follow_up_memory_id,
+                classification.mode,
+                message,
+            )
+        except DBAPIError:
+            await self._best_effort_mark_failed(
+                user_id,
+                request_id,
+                fingerprint,
+                "persistence_failed",
+            )
+            raise ChatRequestFailed("persistence_failed") from None
         messages = build_companion_messages(context)
         try:
             generation = await self._reply_generator.generate_product_reply(messages)
         except Exception:
-            self._mark_failed(user_id, request_id, fingerprint, "reply_provider_failed")
+            await self._best_effort_mark_failed(
+                user_id,
+                request_id,
+                fingerprint,
+                "reply_provider_failed",
+            )
             raise ChatRequestFailed("reply_provider_failed") from None
 
         try:
@@ -244,7 +294,8 @@ class ChatService:
         )
 
         try:
-            return self._complete(
+            return await asyncio.to_thread(
+                self._complete,
                 user_id=user_id,
                 conversation_id=conversation_id,
                 request_id=request_id,
@@ -257,10 +308,20 @@ class ChatService:
                 candidates=candidates,
             )
         except ChatError as exc:
-            self._mark_failed(user_id, request_id, fingerprint, str(exc))
+            await self._best_effort_mark_failed(
+                user_id,
+                request_id,
+                fingerprint,
+                str(exc),
+            )
             raise
         except Exception:
-            self._mark_failed(user_id, request_id, fingerprint, "persistence_failed")
+            await self._best_effort_mark_failed(
+                user_id,
+                request_id,
+                fingerprint,
+                "persistence_failed",
+            )
             raise ChatRequestFailed("persistence_failed") from None
 
     def _start_request(
@@ -273,6 +334,16 @@ class ChatService:
         follow_up_memory_id: str | None,
     ) -> str | None | ChatResult:
         now = self._clock()
+        with self._session_factory() as session:
+            existing = session.execute(
+                select(ChatRequest.id).where(
+                    ChatRequest.user_id == user_id,
+                    ChatRequest.request_id == request_id,
+                )
+            ).scalar_one_or_none()
+        if existing is not None:
+            return self._replay_or_raise(user_id, request_id, fingerprint, now)
+
         try:
             with self._session_factory.begin() as session:
                 user = self._valid_user(session, user_id)
@@ -293,6 +364,15 @@ class ChatService:
                 session.flush()
                 return user.support_preference
         except IntegrityError:
+            with self._session_factory() as session:
+                existing = session.execute(
+                    select(ChatRequest.id).where(
+                        ChatRequest.user_id == user_id,
+                        ChatRequest.request_id == request_id,
+                    )
+                ).scalar_one_or_none()
+            if existing is None:
+                raise ChatRequestFailed("persistence_failed") from None
             return self._replay_or_raise(user_id, request_id, fingerprint, now)
 
     def _replay_or_raise(
@@ -532,15 +612,34 @@ class ChatService:
             request.failure_code = None
             request.resolved_at = assistant_at
             session.flush()
-        return ChatResult(
-            request_id=request_id,
-            conversation_id=conversation_id,
-            support_mode=classification_mode,
-            support_mode_source=classification_source,
-            user_message=user_message,
-            assistant_message=assistant_message,
-            memory_proposals=proposals,
-        )
+            result = ChatResult(
+                request_id=request_id,
+                conversation_id=conversation_id,
+                support_mode=classification_mode,
+                support_mode_source=classification_source,
+                user_message=_message_snapshot(user_message),
+                assistant_message=_message_snapshot(assistant_message),
+                memory_proposals=[_proposal_snapshot(item) for item in proposals],
+            )
+        return result
+
+    async def _best_effort_mark_failed(
+        self,
+        user_id: str,
+        request_id: str,
+        fingerprint: str,
+        failure_code: str,
+    ) -> None:
+        try:
+            await asyncio.to_thread(
+                self._mark_failed,
+                user_id,
+                request_id,
+                fingerprint,
+                failure_code,
+            )
+        except Exception:
+            return
 
     def _mark_failed(
         self,
@@ -674,9 +773,9 @@ class ChatService:
             conversation_id=request.conversation_id,
             support_mode=assistant_message.support_mode or "listen",
             support_mode_source=request.support_mode_source,
-            user_message=user_message,
-            assistant_message=assistant_message,
-            memory_proposals=proposals,
+            user_message=_message_snapshot(user_message),
+            assistant_message=_message_snapshot(assistant_message),
+            memory_proposals=[_proposal_snapshot(item) for item in proposals],
         )
 
 
@@ -711,3 +810,30 @@ def _valid_candidate(candidate: object, source: str, now) -> bool:
         unicodedata.normalize("NFKC", source).split()
     ).casefold()
     return bool(content) and content in normalized_source
+
+
+def _message_snapshot(message: Message) -> MessageSnapshot:
+    return MessageSnapshot(
+        id=message.id,
+        conversation_id=message.conversation_id,
+        role=message.role,
+        content=message.content,
+        support_mode=message.support_mode,
+        risk_level=message.risk_level,
+        response_source=message.response_source,
+        created_at=message.created_at,
+    )
+
+
+def _proposal_snapshot(proposal: MemoryProposal) -> MemoryProposalSnapshot:
+    return MemoryProposalSnapshot(
+        id=proposal.id,
+        companion_id=proposal.companion_id,
+        kind=proposal.kind,
+        content=proposal.content,
+        reason_code=proposal.reason_code,
+        follow_up_at=proposal.follow_up_at,
+        status=proposal.status,
+        created_at=proposal.created_at,
+        resolved_at=proposal.resolved_at,
+    )

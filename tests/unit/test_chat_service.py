@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.orchestrator import ProductGeneration
@@ -516,6 +518,23 @@ def test_due_follow_up_is_independent_context_and_completes_only_on_success(
         assert stored.follow_up_resolved_at == NOW
 
 
+def test_completed_follow_up_success_replays_before_mutable_validation(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+    follow_up = seed_due_follow_up(session_factory, user, conversation)
+    instance, _, generator, _ = service(session_factory)
+
+    first = run_chat(instance, user, conversation, follow_up_memory_id=follow_up.id)
+    replay = run_chat(instance, user, conversation, follow_up_memory_id=follow_up.id)
+
+    assert replay.assistant_message.id == first.assistant_message.id
+    assert replay.user_message.id == first.user_message.id
+    assert len(generator.calls) == 1
+    with session_factory() as session:
+        assert session.get(CompanionMemory, follow_up.id).follow_up_status == "completed"
+
+
 def test_recent_follow_up_does_not_reduce_eight_ordinary_memories(
     session_factory,
 ) -> None:
@@ -653,3 +672,156 @@ def test_invalid_extracted_candidates_are_dropped_without_losing_reply(
 
     assert result.assistant_message.content == "reply"
     assert result.memory_proposals == []
+
+
+@pytest.mark.parametrize(
+    ("stage", "provider_fails"),
+    [
+        ("_start_request", False),
+        ("_load_context", False),
+        ("_complete", False),
+        ("_mark_failed", True),
+    ],
+)
+def test_sync_database_stages_do_not_block_event_loop(
+    session_factory,
+    stage,
+    provider_fails,
+) -> None:
+    user, conversation = seed(session_factory)
+    generator = RecordingGenerator(RuntimeError("down")) if provider_fails else None
+    instance, _, _, _ = service(session_factory, generator=generator)
+    original = getattr(instance, stage)
+    entered = Event()
+    release = Event()
+
+    def blocking(*args, **kwargs):
+        entered.set()
+        release.wait(timeout=0.75)
+        return original(*args, **kwargs)
+
+    setattr(instance, stage, blocking)
+
+    async def exercise():
+        started = asyncio.get_running_loop().time()
+        task = asyncio.create_task(
+            instance.chat(
+                user_id=user.id,
+                conversation_id=conversation.id,
+                request_id=str(uuid4()),
+                message="hello",
+            )
+        )
+        while not entered.is_set():
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.01)
+        elapsed = asyncio.get_running_loop().time() - started
+        release.set()
+        result = await asyncio.gather(task, return_exceptions=True)
+        return elapsed, result[0]
+
+    elapsed, result = asyncio.run(exercise())
+
+    assert elapsed < 0.5
+    if provider_fails:
+        assert isinstance(result, ChatRequestFailed)
+    else:
+        assert not isinstance(result, Exception)
+
+
+@pytest.mark.parametrize("stage", ["start", "context", "finalize"])
+def test_database_stage_errors_are_stable_and_do_not_persist_messages(
+    session_factory,
+    stage,
+) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(session_factory)
+    request_id = str(uuid4())
+    original_start = instance._start_request
+    original_context = instance._load_context
+    original_complete = instance._complete
+    database_error = OperationalError(
+        "private statement",
+        {},
+        RuntimeError("private database detail"),
+    )
+
+    if stage == "start":
+        def fail_start(*args, **kwargs):
+            original_start(*args, **kwargs)
+            raise database_error
+
+        instance._start_request = fail_start
+    elif stage == "context":
+        instance._load_context = lambda *args, **kwargs: (_ for _ in ()).throw(
+            database_error
+        )
+    else:
+        instance._complete = lambda *args, **kwargs: (_ for _ in ()).throw(
+            database_error
+        )
+
+    with pytest.raises(ChatRequestFailed, match="^persistence_failed$"):
+        run_chat(instance, user, conversation, request_id=request_id)
+
+    instance._start_request = original_start
+    instance._load_context = original_context
+    instance._complete = original_complete
+    with pytest.raises(ChatRequestFailed, match="^persistence_failed$"):
+        run_chat(instance, user, conversation, request_id=request_id)
+
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(Message)) == 0
+        request = session.scalar(
+            select(ChatRequest).where(ChatRequest.request_id == request_id)
+        )
+        assert request.status == "failed"
+        assert request.failure_code == "persistence_failed"
+    assert len(generator.calls) == (1 if stage == "finalize" else 0)
+
+
+def test_integrity_error_without_existing_request_is_persistence_failed(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+
+    class IntegrityFactory:
+        def __call__(self):
+            return session_factory()
+
+        @contextmanager
+        def begin(self):
+            raise IntegrityError("insert", {}, RuntimeError("unrelated constraint"))
+            yield
+
+    instance, _, generator, _ = service(IntegrityFactory())
+
+    with pytest.raises(ChatRequestFailed, match="^persistence_failed$"):
+        run_chat(instance, user, conversation)
+
+    assert generator.calls == []
+
+
+def test_failed_status_write_outage_leaves_request_for_stale_recovery(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(
+        session_factory,
+        generator=RecordingGenerator(RuntimeError("provider down")),
+    )
+
+    def unavailable(*args, **kwargs):
+        raise OperationalError("update", {}, RuntimeError("database unavailable"))
+
+    instance._mark_failed = unavailable
+
+    with pytest.raises(ChatRequestFailed, match="^reply_provider_failed$"):
+        run_chat(instance, user, conversation)
+
+    with session_factory() as session:
+        request = session.scalar(select(ChatRequest))
+        assert request.status == "in_progress"
+        assert request.failure_code is None
+        assert session.scalar(select(func.count()).select_from(Message)) == 0
+    assert len(generator.calls) == 1
