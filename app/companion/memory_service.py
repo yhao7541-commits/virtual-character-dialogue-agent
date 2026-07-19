@@ -119,29 +119,47 @@ def _aware_datetime(value: datetime | None) -> datetime | None:
 
 
 class MemorySensitivityPolicy:
-    _patterns = tuple(
-        re.compile(pattern, re.IGNORECASE)
-        for pattern in (
-            r"(?:\b(?:password|passwd|passcode|access[_ -]?token|api[_ -]?key|secret)\b|密码|口令|验证码)",
-            r"(?:身份证|护照|驾照|社保号|government id).{0,12}[A-Z0-9]{6,}",
-            r"\b\d{17}[\dXx]\b",
-            r"(?:诊断|治疗|用药|服药|处方|病历|抑郁症|焦虑症|自杀|自残|危机|doctor diagnosed|medication|prescription)",
-            r"(?:确诊|糖尿病|胰岛素|\bdiabetes\b|\binsulin\b|\btake\s+[a-z-]+\s+(?:medicine|medication)\b)",
-            r"(?:性经历|性生活|性行为|sexual experience)",
-            r"(?:省|市|区|县|街道|路|街|巷|号).{0,30}(?:号|栋|单元|室)",
-            r"\b\d{1,6}\s+[A-Z0-9.' -]{1,50}\s(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr)\b",
-            r"\b1[3-9]\d{9}\b",
-            r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
-            r"(?:微信号|微信(?:ID|账号)?|WeChat\s*(?:ID)?|QQ)\s*[:：]?\s*[A-Z0-9_-]{5,}",
-            r"(?:银行卡|信用卡|卡号|支付|支付宝|微信支付|欠债|债务|贷款|收入|存款|bank account|credit card|debt)",
-            r"(?:工资|薪资|月薪|年薪|净资产|详细资产|salary|net worth).{0,20}\d",
-            r"\b(?:\d[ -]?){13,19}\b",
-        )
-    )
+    _RULES = {
+        category: tuple(re.compile(pattern, re.IGNORECASE) for pattern in patterns)
+        for category, patterns in {
+            "health_diagnosis_treatment_medication_crisis": (
+                r"(?:诊断|确诊|治疗|用药|服药|处方|病历|抑郁症|焦虑症|糖尿病|高血压|降压药|安眠药|胰岛素|自杀|自残)",
+                r"(?:吞(?:了|下)?\s*\d+\s*片|过量服用|服药过量)",
+                r"\b(?:diagnosed|diagnosis|treatment|medication|prescription|diabetes|hypertension|insulin|overdose)\b",
+                r"\b(?:suicid(?:e|al)|self[- ]?harm|swallow(?:ed)?\s+\d+\s+(?:sleeping\s+)?pills?)\b",
+            ),
+            "sexual_experience": (
+                r"(?:性经历|性生活|性行为|发生关系|发生过关系)",
+                r"\b(?:sexual experience|had sex|have sex|slept with)\b",
+            ),
+            "identity_credentials_secrets": (
+                r"(?:身份证|护照(?:号码|号)?|驾照|社保号|government id|passport(?: number)?)\s*(?:is|是|[:：])?\s*[A-Z0-9-]{6,}",
+                r"\b\d{17}[\dXx]\b",
+                r"(?:\b(?:password|passwd|passcode|PIN|access[_ -]?token|api[_ -]?key|secret)\b|密码|口令|验证码|登录密钥)\s*(?:is|是|为|[:：])?\s*[A-Z0-9@._-]{4,}",
+            ),
+            "exact_address_direct_contact": (
+                r"(?:省|市|区|县|街道|路|街|巷).{0,30}(?:号|栋|单元|室)",
+                r"\b\d{1,6}\s+[A-Z0-9.' -]{1,50}\s(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr)\b",
+                r"\b1[3-9]\d{9}\b",
+                r"(?:电话|座机|phone|tel)\s*[:：]?\s*(?:\+\d{1,3}[- ]?)?\d{2,4}[- ]\d{6,8}\b",
+                r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+                r"(?:微信号|微信(?:ID|账号)?|WeChat\s*(?:ID)?|QQ|Telegram)\s*[:：]?\s*@?[A-Z0-9_-]{5,}",
+            ),
+            "bank_payment_debt_detailed_finance": (
+                r"(?:银行卡|信用卡|卡号|支付宝账号|支付账户|bank account|credit card)",
+                r"(?:账户余额|余额|基金持仓|股票持仓|工资|薪资|月薪|年薪|净资产|详细资产|收入|存款|欠债|债务|贷款|account balance|fund holdings|stock holdings|salary|net worth).{0,24}(?:[$¥￥]?\s*\d[\d,.]*\s*(?:元|万元|万|美元|dollars?)?)",
+                r"\b(?:\d[ -]?){13,19}\b",
+            ),
+        }.items()
+    }
 
     def is_sensitive(self, content: str) -> bool:
         normalized = unicodedata.normalize("NFKC", content)
-        return any(pattern.search(normalized) for pattern in self._patterns)
+        return any(
+            pattern.search(normalized)
+            for patterns in self._RULES.values()
+            for pattern in patterns
+        )
 
     def validate(self, content: str) -> str:
         if self.is_sensitive(content):

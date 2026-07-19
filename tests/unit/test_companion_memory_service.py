@@ -215,9 +215,53 @@ def test_sensitivity_policy_blocks_all_required_categories(content: str) -> None
 
 def test_sensitivity_policy_allows_normal_companion_context() -> None:
     policy = MemorySensitivityPolicy()
-    for content in ["喜欢乌龙茶", "下周去看电影", "今天有点难过"]:
+    for content in [
+        "喜欢乌龙茶",
+        "下周去看电影",
+        "今天有点难过",
+        "最近有些焦虑，想有人听我说说",
+        "昨天和前任见面聊了近况",
+        "明天要准备工作汇报",
+        "这周要复习英语考试",
+        "我希望你先听我说，不要急着建议",
+        "周末参加了二十公里徒步",
+    ]:
         assert not policy.is_sensitive(content)
         assert policy.validate(content) == content
+
+
+@pytest.mark.parametrize(
+    ("category", "content"),
+    [
+        ("health", "我患有高血压，正在吃降压药"),
+        ("health", "昨晚吞了20片安眠药"),
+        ("health", "I was diagnosed with hypertension and take medication"),
+        ("health", "I swallowed 20 sleeping pills last night"),
+        ("sexual", "第一次和前任发生关系"),
+        ("sexual", "I had sex with my ex for the first time"),
+        ("credentials", "passport number AB123456"),
+        ("credentials", "PIN is 1234"),
+        ("credentials", "护照号码 E12345678"),
+        ("credentials", "登录密钥 sk-live-abcdef123456"),
+        ("contact", "电话 010-12345678"),
+        ("contact", "Telegram @hao123"),
+        ("contact", "WeChat ID: hao_12345"),
+        ("contact", "住址是 123 Main Road, Boston, MA 02110"),
+        ("finance", "账户余额 20万元"),
+        ("finance", "基金持仓 50万元"),
+        ("finance", "My account balance is $25,000"),
+        ("finance", "I owe $10,000 on my credit card"),
+    ],
+)
+def test_sensitivity_policy_blocks_category_variants(
+    category: str,
+    content: str,
+) -> None:
+    del category
+    policy = MemorySensitivityPolicy()
+    assert policy.is_sensitive(content)
+    with pytest.raises(SensitiveMemoryContent, match="sensitive_memory_content"):
+        policy.validate(content)
 
 
 def test_create_proposals_deduplicates_within_source_message(session_factory) -> None:
@@ -247,21 +291,21 @@ def test_sensitive_policy_is_shared_by_all_write_entrypoints(session_factory) ->
         [
             MemoryCandidate(
                 "preference",
-                "微信号 abc12345",
+                "Telegram @hao123",
                 "stated_preference",
                 None,
             )
         ],
     ) == []
     with pytest.raises(SensitiveMemoryContent):
-        service.edit_and_approve(owner.id, item.id, content="我确诊了糖尿病")
+        service.edit_and_approve(owner.id, item.id, content="passport number AB123456")
 
     memory = service.approve(owner.id, item.id)
     with pytest.raises(SensitiveMemoryContent):
         service.update_memory(
             owner.id,
             memory.id,
-            content="I have diabetes and take insulin",
+            content="基金持仓 50万元",
         )
 
 
