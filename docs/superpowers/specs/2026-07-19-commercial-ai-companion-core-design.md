@@ -9,7 +9,7 @@
 
 1. 已完成引导的成年用户进入单一陪伴角色聊天页；
 2. 每轮消息进入“倾听、安慰、一起理清问题”之一；
-3. 助手回复由现有 Agent 生成能力产生，但产品数据只写入产品数据库；
+3. 助手回复通过现有 `AgentOrchestrator` 的纯 LLM 生成边界产生，但产品数据只写入产品数据库；
 4. 系统只能提出记忆建议，用户明确批准或编辑后才形成长期记忆；
 5. 带日期的已批准记忆可以在用户下次打开聊天时进行一次站内回访。
 
@@ -42,11 +42,11 @@
 
 ## 3. 方案选择
 
-### 方案 A：产品层薄服务复用 Agent 生成能力（采用）
+### 方案 A：产品层薄服务复用现有 LLM 接入（采用）
 
-新增职责单一的陪伴分类、聊天、记忆和回访服务。产品服务校验账户和数据所有权、读取数据库上下文、调用 Agent 的纯生成入口，再原子写入产品消息和提案。
+新增职责单一的陪伴分类、聊天、记忆和回访服务。产品服务校验账户和数据所有权、读取数据库上下文，通过 `AgentOrchestrator` 新增的纯生成方法调用已经注入的回复 LLM，再原子写入产品消息和提案。Phase 10 的产品路径不运行旧 LangGraph；旧 Agent 图继续服务开发接口。
 
-优点是复用现有模型接入和 Agent 图，同时避免旧文件会话、自动记忆写入和开发接口成为产品数据源。现有开发聊天接口继续保持原行为。
+优点是复用现有模型供应商、配置和测试注入边界，同时避免旧文件会话、自动记忆写入、RAG 工具和开发接口成为产品数据源。现有开发聊天接口和旧 LangGraph 行为保持不变。
 
 ### 方案 B：直接把产品逻辑写入旧 Agent 图（不采用）
 
@@ -93,6 +93,9 @@
 Phase 10 不做向量化或语义记忆检索。用户主动继续的回访即使不在最近
 8 条记忆中，也作为单独的回访上下文加入。
 
+当前请求中去除首尾空白后的用户消息始终作为最后一条 `HumanMessage` 加入提示词，
+不计入前述 16 条已完成历史消息，也不会因为请求尚未落库而缺失或重复。
+
 各方式的行为契约如下：
 
 - `listen`：复述并回应用户感受，最多提出一个温和追问，不主动给出成列建议；
@@ -110,14 +113,14 @@ Phase 10 不做向量化或语义记忆检索。用户主动继续的回访即�
 
 - 只接收产品层已经准备好的 LangChain 消息列表，不接收
   `user_id`、`conversation_id` 或旧文件路径；
-- 只调用已注入的回复 LLM，返回回复文本、耗时和可公开持久化的
+- 直接调用已注入的回复 LLM，不运行旧 LangGraph，返回回复文本、耗时和可公开持久化的
   `provider`、`model` 元数据；
 - 不写旧文件会话；
 - 不触发旧的自动记忆写入；
 - 不读取旧文件会话、旧文件记忆或旧会话摘要；
 - Phase 10 不调用旧记忆/RAG 工具，也不把旧 RAG 片段加入产品提示词。
 
-现有 `chat()` 继续组合“纯生成 + 旧持久化 + 旧后台任务”，保证开发演示和既有测试不回归。产品聊天只调用纯生成入口，产品数据库是该路径的唯一事实来源。
+现有 `chat()` 继续运行原 LangGraph、旧持久化和旧后台任务，保证开发演示和既有测试不回归；它不改为调用新的纯生成方法。产品聊天只调用纯生成入口，产品数据库是该路径的唯一事实来源。两条路径只共享同一个已注入回复 LLM，不共享上下文加载或持久化流程。
 
 ### `app/companion/chat_service.py`
 
@@ -126,6 +129,8 @@ Phase 10 不做向量化或语义记忆检索。用户主动继续的回访即�
 - 验证账户未删除且已完成新用户引导；
 - 验证会话属于当前用户并且仍为 `active`；
 - 以 `(user_id, request_id)` 建立幂等请求；
+- 可选 `follow_up_memory_id` 必须属于当前用户和 `character_001`、未删除、
+  `follow_up_at <= now`，且状态为 `pending` 或 `shown`；
 - 分类陪伴方式并构建产品上下文；
 - 调用纯生成入口；
 - 持久化用户消息、助手消息、请求结果和安全通过的记忆提案；
@@ -208,14 +213,18 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 - `source_message_id`
 - `kind`：`event`、`emotion`、`preference` 或 `follow_up`
 - `content`
-- `reason_code`
+- `reason_code`：`future_event`、`stated_preference`、`explicit_follow_up`
+  或 `emotion_context`
 - `follow_up_at`
 - `sensitivity`：首版只允许 `normal`
 - `status`：`pending`、`approved`、`rejected` 或 `edited`
 - `created_at`
 - `resolved_at`
 
-敏感内容不创建数据行。提案内容设置长度上限，同一来源消息的等价候选去重。
+敏感内容不创建数据行。提案内容设置长度上限。同一来源消息内，服务对
+`content` 执行 Unicode NFKC、去除首尾空白并折叠连续空白，然后以
+`(kind, normalized_content, follow_up_at_utc_or_none)` 做精确去重。Phase 10
+不使用向量、语义相似度或第二次 LLM 调用判断重复。
 
 ### `companion_memories`
 
@@ -312,6 +321,12 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 `support_mode_source` 允许 `request_override`、`explicit_text`、`inferred`、
 `preference_fallback` 或 `error_fallback`。
 
+`follow_up_memory_id` 必须指向当前用户和 `character_001` 的未删除记忆，
+`follow_up_at <= now`，且状态为 `pending` 或 `shown`。记录不存在、非所有者或
+角色不匹配返回 `404`；尚未到期或已经 `dismissed`/`completed` 返回
+`409 follow_up_unavailable`。只有本轮回复与消息事务成功后才改为
+`completed`。
+
 重复的已成功请求直接返回原响应，不重复调用模型或创建记录。相同
 `request_id` 携带不同关键字段返回 `409 request_id_conflict`。仍在有效处理
 窗口内的相同请求返回 `409 request_in_progress`；客户端在网络超时或结果未知时
@@ -327,12 +342,13 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 
 - `GET /api/v1/memory-proposals?status=pending&limit=50&before={cursor}`
   按 `(created_at, id)` 倒序选择，返回 `MemoryProposalResponse` 列表；
-- `PATCH /api/v1/memory-proposals/{id}` 请求体为可选
-  `content` 和可选 `follow_up_at`，至少提供一个字段，只修改 `pending`
-  草稿并保持 `pending`；
-- `POST /api/v1/memory-proposals/{id}/approve` 请求体允许为空，或包含用户最终确认的
-  `content` 和/或 `follow_up_at`；未修改时来源提案变为 `approved`，修改后变为
-  `edited`，响应为创建的 `MemoryResponse`；
+  `status` 可选 `pending`、`approved`、`rejected` 或 `edited`，默认
+  `pending`；
+- `POST /api/v1/memory-proposals/{id}/approve` 无请求体，把 `pending`
+  提案改为 `approved` 并创建记忆，响应为 `MemoryResponse`；
+- `PATCH /api/v1/memory-proposals/{id}` 表示“修改后立即批准”，请求体为可选
+  `content` 和可选 `follow_up_at`，至少提供一个字段；同一事务把 `pending`
+  提案改为 `edited` 并创建使用修改后内容的记忆，响应为 `MemoryResponse`；
 - `POST /api/v1/memory-proposals/{id}/reject` 无请求体，响应为终态
   `MemoryProposalResponse`。
 
@@ -340,11 +356,12 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 `reason_code`、`follow_up_at`、`status`、`created_at` 和 `resolved_at`，
 不返回 `user_id`。
 
-对同一提案重复执行相同终态动作是幂等的：重复批准返回已有记忆，重复拒绝返回
-已拒绝提案，重复“修改后批准”仅在内容和时间完全相同时返回已有记忆。任何不同的
-终态动作或不同编辑内容返回 `409 proposal_resolved`。`content` 去除首尾空白后
-长度为 1～500 个字符。所有编辑和批准内容都先经过敏感性校验；被阻止时返回
-`422 sensitive_memory_content`，数据库不保存被阻止的新内容。
+Phase 10 不保存待处理提案的独立草稿：普通“记住”调用 `approve`，“修改后记住”
+调用 `PATCH`。对同一提案重复执行相同终态动作是幂等的：重复批准返回已有记忆，
+重复拒绝返回已拒绝提案，重复 `PATCH` 仅在修改内容和时间完全相同时返回已有记忆。
+任何不同终态动作或不同编辑内容返回 `409 proposal_resolved`。`content`
+去除首尾空白后长度为 1～500 个字符。所有修改内容都先经过敏感性校验；被阻止时
+返回 `422 sensitive_memory_content`，数据库不保存被阻止的新内容。
 
 ### 已批准记忆
 
@@ -440,14 +457,21 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 - 未点击快捷方式时自动分类并按用户偏好回退；
 - 助手回复后在消息下方展示待确认记忆卡；
 - 卡片支持“记住”“修改后记住”“不要记住”；
-- 打开聊天时最多展示一个到期回访，可继续或忽略；
+- 打开聊天时先查询一个到期回访，再调用 `/show`；只有 `/show` 成功后才渲染
+  回访卡，因此该项之后不再被 `due` 查询返回。`/show` 失败时本次不展示卡片，
+  显示非阻塞同步提示，用户下次进入时可以再次尝试；
+- 已展示的回访卡支持继续或忽略；
 - 开发调试轨迹、RAG 片段、音色克隆和本地文件路径不出现在产品页面。
 
 发送前，前端生成 `request_id`，并把规范化请求暂存在当前浏览器标签页的
-`sessionStorage`。收到成功或明确终态失败后删除该待处理记录。网络超时、连接中断或
-`request_in_progress` 都属于结果未知：页面保留输入和同一个 `request_id`，重试同一
-请求；页面刷新后也先恢复该请求。只有服务端明确返回终态失败或
-`request_abandoned` 时，用户再次点击重试才生成新 `request_id`。发送期间禁用重复提交。
+`sessionStorage`，键为
+`companion.pendingTurn:{account_id}:{conversation_id}`。收到成功或明确终态失败后
+删除该待处理记录。网络超时、连接中断或 `request_in_progress` 都属于结果未知：
+页面保留输入和同一个 `request_id`，重试同一请求；同一账户和会话刷新页面后也先恢复
+该请求。退出登录、收到 `401`、认证账户 ID 变化、会话被归档或当前会话失效时，
+必须清除相关待处理记录，绝不把上一账户的本地消息恢复给下一账户。只有服务端明确
+返回终态失败或 `request_abandoned` 时，用户再次点击重试才生成新
+`request_id`。发送期间禁用重复提交。
 
 ## 10. 错误处理
 
@@ -473,6 +497,7 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 - `409 request_id_conflict`：相同 ID 的请求指纹不同，`terminal=true`；
 - `409 request_abandoned`：处理中请求超过阈值，`terminal=true`；
 - `409 proposal_resolved` 或 `follow_up_resolved`：终态转换冲突；
+- `409 follow_up_unavailable`：聊天请求引用尚未到期或已经解决的回访；
 - `422 invalid_cursor`、`sensitive_memory_content` 或字段校验错误；
 - `500 persistence_failed`：回复没有完整持久化，`terminal=true`；
 - `502 reply_provider_failed`：回复模型调用失败，`terminal=true`；
@@ -487,10 +512,13 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 - 显式方式优先、分类来源、`0.65` 阈值、偏好回退和异常回退；
 - 各方式提示词约束；
 - 最近 16 条消息、最近 8 条记忆的选择和稳定排序；
+- 当前用户消息只作为最后一条 `HumanMessage` 加入一次；
+- 提案枚举校验和 NFKC/空白规范化后的精确去重；
 - 敏感候选、敏感提案编辑和敏感记忆修改都不落库；
 - 提案批准、编辑批准、拒绝、幂等重复和冲突操作；
 - 记忆修改、软删除和回访状态转换；
-- 纯生成入口不读写旧文件状态、不调用旧 RAG/记忆工具、不启动旧记忆任务；
+- 纯生成入口不运行旧 LangGraph、不读写旧文件状态、不调用旧 RAG/记忆工具、
+  不启动旧记忆任务；
 - 请求指纹、幂等成功重建、处理中冲突、遗留请求和失败重放。
 
 ### 集成测试
@@ -504,6 +532,7 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 - 提案只能由所有者批准、编辑或拒绝；
 - 并发批准最多创建一条 `proposal_id` 唯一的有效记忆；
 - 已批准记忆才能进入提示词；
+- 聊天只能继续同一所有者、同一角色、已到期且为 `pending|shown` 的回访；
 - 到期回访只展示一次，忽略或完成后不再返回；
 - 模型或数据库失败时不返回未持久化回复；
 - 消息、提案和记忆分页的响应结构、顺序、上限和无效游标；
@@ -514,8 +543,9 @@ Phase 10 的唯一正式角色固定为现有原创角色：
 
 - 中文产品聊天页契约测试；
 - 快捷方式、记忆卡、回访卡和错误重试交互测试；
+- 回访卡只有 `/show` 成功后才渲染；
 - 结果未知时复用原 `request_id`，明确终态失败后才生成新 ID；
-- 刷新页面后恢复标签页内的待处理请求；
+- 刷新页面后只恢复同一账户和会话的待处理请求，退出、`401` 或账户切换时清理；
 - TypeScript/Vite 生产构建；
 - 开发功能关闭时产品页面不暴露旧工具。
 
