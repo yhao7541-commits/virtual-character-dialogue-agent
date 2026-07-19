@@ -263,6 +263,14 @@ class ChatService:
                 "persistence_failed",
             )
             raise ChatRequestFailed("persistence_failed") from None
+        except ChatError as exc:
+            await self._best_effort_mark_failed(
+                user_id,
+                request_id,
+                fingerprint,
+                str(exc),
+            )
+            raise
         messages = build_companion_messages(context)
         try:
             generation = await self._reply_generator.generate_product_reply(messages)

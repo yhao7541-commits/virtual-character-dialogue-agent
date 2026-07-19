@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, Lock
 from uuid import uuid4
 
 import pytest
@@ -824,4 +824,94 @@ def test_failed_status_write_outage_leaves_request_for_stale_recovery(
         assert request.status == "in_progress"
         assert request.failure_code is None
         assert session.scalar(select(func.count()).select_from(Message)) == 0
+    assert len(generator.calls) == 1
+
+
+def test_two_request_ids_racing_for_one_follow_up_settle_both_requests(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+    follow_up = seed_due_follow_up(session_factory, user, conversation)
+    instance, _, generator, _ = service(session_factory)
+    both_claimed = Barrier(2)
+    follow_up_completed = Event()
+    context_lock = Lock()
+    context_calls = 0
+    original_start = instance._start_request
+    original_context = instance._load_context
+    original_complete = instance._complete
+
+    def synchronized_start(*args, **kwargs):
+        result = original_start(*args, **kwargs)
+        both_claimed.wait(timeout=5)
+        return result
+
+    def ordered_context(*args, **kwargs):
+        nonlocal context_calls
+        with context_lock:
+            context_calls += 1
+            call_number = context_calls
+        if call_number == 2:
+            assert follow_up_completed.wait(timeout=5)
+        return original_context(*args, **kwargs)
+
+    def signaling_complete(*args, **kwargs):
+        result = original_complete(*args, **kwargs)
+        follow_up_completed.set()
+        return result
+
+    instance._start_request = synchronized_start
+    instance._load_context = ordered_context
+    instance._complete = signaling_complete
+    request_ids = [str(uuid4()), str(uuid4())]
+
+    async def invoke(request_id):
+        try:
+            return await instance.chat(
+                user_id=user.id,
+                conversation_id=conversation.id,
+                request_id=request_id,
+                message="hello",
+                follow_up_memory_id=follow_up.id,
+            )
+        except Exception as exc:
+            return exc
+
+    async def exercise():
+        return await asyncio.gather(
+            *(invoke(request_id) for request_id in request_ids)
+        )
+
+    results = asyncio.run(exercise())
+
+    succeeded_index = next(
+        index
+        for index, result in enumerate(results)
+        if not isinstance(result, Exception)
+    )
+    failed_index = 1 - succeeded_index
+    assert isinstance(results[failed_index], FollowUpUnavailable)
+    assert str(results[failed_index]) == "follow_up_unavailable"
+    assert len(generator.calls) == 1
+
+    with session_factory() as session:
+        requests = {
+            item.request_id: item
+            for item in session.scalars(select(ChatRequest)).all()
+        }
+        assert requests[request_ids[succeeded_index]].status == "succeeded"
+        failed_request = requests[request_ids[failed_index]]
+        assert failed_request.status == "failed"
+        assert failed_request.failure_code == "follow_up_unavailable"
+        assert session.get(CompanionMemory, follow_up.id).follow_up_status == "completed"
+
+    with pytest.raises(ChatRequestFailed, match="^follow_up_unavailable$"):
+        run_chat(
+            instance,
+            user,
+            conversation,
+            request_id=request_ids[failed_index],
+            message="hello",
+            follow_up_memory_id=follow_up.id,
+        )
     assert len(generator.calls) == 1
