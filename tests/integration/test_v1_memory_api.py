@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import Settings
 from app.db.base import Base
-from app.db.models import Conversation, MemoryProposal, Message
+from app.db.models import CompanionMemory, Conversation, MemoryProposal, Message
 from app.db.session import create_session_factory
 from app.main import create_app
 
@@ -207,3 +207,44 @@ def test_owner_isolation_sensitive_errors_cursor_and_auth(product_client) -> Non
     assert cursor.status_code == 422
     assert cursor.json() == {"detail": "invalid_cursor"}
     assert unauthenticated.status_code == 401
+
+
+def test_approve_revalidates_legacy_sensitive_and_expired_pending_rows(
+    product_client,
+) -> None:
+    client, factory = product_client
+    token, user_id = register(client, "legacy-owner@example.com")
+    sensitive = seed_proposal(factory, user_id, content="I take sertraline daily")
+    expired = seed_proposal(
+        factory,
+        user_id,
+        content="follow up about tomorrow",
+        follow_up_at=datetime.now(UTC) - timedelta(minutes=1),
+    )
+
+    sensitive_response = client.post(
+        f"/api/v1/memory-proposals/{sensitive.id}/approve",
+        headers=bearer(token),
+    )
+    expired_response = client.post(
+        f"/api/v1/memory-proposals/{expired.id}/approve",
+        headers=bearer(token),
+    )
+
+    assert sensitive_response.status_code == 422
+    assert sensitive_response.json() == {"detail": "sensitive_memory_content"}
+    assert expired_response.status_code == 422
+    assert expired_response.json() == {"detail": "invalid_follow_up_at"}
+    with factory() as session:
+        statuses = dict(
+            session.execute(
+                select(MemoryProposal.id, MemoryProposal.status).where(
+                    MemoryProposal.id.in_([sensitive.id, expired.id])
+                )
+            ).all()
+        )
+        memory_count = session.scalar(
+            select(func.count()).select_from(CompanionMemory)
+        )
+    assert statuses == {sensitive.id: "pending", expired.id: "pending"}
+    assert memory_count == 0

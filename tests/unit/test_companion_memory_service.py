@@ -4,14 +4,17 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier, Lock
 
 import pytest
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.companion.memory_service import (
     FollowUpResolved,
     InvalidCursor,
     InvalidFollowUpAt,
+    InvalidMemorySource,
     LLMMemoryProposalExtractor,
     MemoryCandidate,
     MemoryNotFound,
@@ -22,7 +25,7 @@ from app.companion.memory_service import (
     SensitiveMemoryContent,
 )
 from app.db.base import Base
-from app.db.models import CompanionMemory, MemoryProposal, Message, User
+from app.db.models import CompanionMemory, Conversation, MemoryProposal, Message, User
 from app.db.session import create_session_factory
 from app.llm.llm_client import BaseLLMClient
 
@@ -33,8 +36,10 @@ NOW = datetime(2026, 7, 19, 12, tzinfo=UTC)
 class StubLLM(BaseLLMClient):
     def __init__(self, result: str | Exception) -> None:
         self.result = result
+        self.messages = None
 
     def generate(self, messages) -> str:
+        self.messages = messages
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -119,6 +124,41 @@ def test_llm_extractor_is_strict_normalizes_and_deduplicates() -> None:
     ]
 
 
+def test_llm_extractor_prompt_and_grounding_exclude_assistant_only_facts() -> None:
+    raw = json.dumps(
+        [
+            {
+                "kind": "preference",
+                "content": "likes tea",
+                "reason_code": "stated_preference",
+                "follow_up_at": None,
+            },
+            {
+                "kind": "event",
+                "content": "the assistant owns a golden retriever",
+                "reason_code": "future_event",
+                "follow_up_at": "2026-07-20T00:00:00+00:00",
+            },
+        ]
+    )
+    llm = StubLLM(raw)
+    extractor = LLMMemoryProposalExtractor(llm, clock=lambda: NOW)
+
+    result = extractor.extract(
+        "The tea was nice and I like tea",
+        "Since I own a golden retriever, you may like dogs too.",
+    )
+
+    system_prompt = str(llm.messages[0].content)
+    assert "current user_message" in system_prompt
+    assert "assistant_reply" in system_prompt
+    assert "context only" in system_prompt
+    assert "must not" in system_prompt
+    assert result == [
+        MemoryCandidate("preference", "likes tea", "stated_preference", None)
+    ]
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -181,7 +221,7 @@ def test_llm_extractor_drops_only_sensitive_candidates() -> None:
     )
     extractor = LLMMemoryProposalExtractor(StubLLM(raw), clock=lambda: NOW)
 
-    assert extractor.extract("user", "assistant") == [
+    assert extractor.extract("今天有点难过", "assistant") == [
         MemoryCandidate("emotion", "今天有点难过", "emotion_context", None)
     ]
 
@@ -227,6 +267,8 @@ def test_sensitivity_policy_allows_normal_companion_context() -> None:
         "周末参加了二十公里徒步",
         "昨天向朋友借了本书",
         "搬家时借了邻居的东西",
+        "secret is gardening",
+        "slept with my cat",
     ]:
         assert not policy.is_sensitive(content)
         assert policy.validate(content) == content
@@ -239,6 +281,8 @@ def test_sensitivity_policy_allows_normal_companion_context() -> None:
         ("health", "昨晚吞了20片安眠药"),
         ("health", "I was diagnosed with hypertension and take medication"),
         ("health", "I swallowed 20 sleeping pills last night"),
+        ("health", "我每天吃舍曲林"),
+        ("health", "I take sertraline daily"),
         ("sexual", "第一次和前任发生关系"),
         ("sexual", "I had sex with my ex for the first time"),
         ("credentials", "passport number AB123456"),
@@ -285,6 +329,51 @@ def test_create_proposals_deduplicates_within_source_message(session_factory) ->
     assert second == []
 
 
+def test_create_proposals_rejects_cross_owner_source_message(session_factory) -> None:
+    owner, message = seed(session_factory)
+    stranger, _ = seed(session_factory, "stranger-source@example.com")
+    service = MemoryService(session_factory, clock=lambda: NOW)
+
+    with pytest.raises(InvalidMemorySource, match="invalid_memory_source"):
+        service.create_proposals(
+            stranger.id,
+            message.id,
+            [MemoryCandidate("emotion", "有点难过", "emotion_context", None)],
+        )
+
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(MemoryProposal)) == 0
+
+
+def test_create_proposals_requires_user_role_and_fixed_companion(
+    session_factory,
+) -> None:
+    owner, message = seed(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    with session_factory.begin() as session:
+        stored = session.get(Message, message.id)
+        stored.role = "assistant"
+
+    with pytest.raises(InvalidMemorySource):
+        service.create_proposals(
+            owner.id,
+            message.id,
+            [MemoryCandidate("emotion", "有点难过", "emotion_context", None)],
+        )
+
+    with session_factory.begin() as session:
+        stored = session.get(Message, message.id)
+        stored.role = "user"
+        conversation = session.get(Conversation, stored.conversation_id)
+        conversation.companion_id = "other-character"
+    with pytest.raises(InvalidMemorySource):
+        service.create_proposals(
+            owner.id,
+            message.id,
+            [MemoryCandidate("emotion", "有点难过", "emotion_context", None)],
+        )
+
+
 def test_sensitive_policy_is_shared_by_all_write_entrypoints(session_factory) -> None:
     owner, item = proposal(session_factory)
     service = MemoryService(session_factory, clock=lambda: NOW)
@@ -328,16 +417,51 @@ def test_approve_is_idempotent_and_reject_conflicts(session_factory) -> None:
         service.reject(owner.id, item.id)
 
 
+def pending_read_barrier(session_factory):
+    barrier = Barrier(2)
+    lock = Lock()
+    synchronized = 0
+    engine = session_factory.kw["bind"]
+
+    def after_cursor_execute(
+        _connection,
+        _cursor,
+        statement,
+        _parameters,
+        _context,
+        _executemany,
+    ):
+        nonlocal synchronized
+        normalized = " ".join(statement.lower().split())
+        if (
+            normalized.startswith("select")
+            and "from memory_proposals" in normalized
+            and "memory_proposals.id =" in normalized
+        ):
+            with lock:
+                if synchronized >= 2:
+                    return
+                synchronized += 1
+            barrier.wait(timeout=5)
+
+    event.listen(engine, "after_cursor_execute", after_cursor_execute)
+    return engine, after_cursor_execute
+
+
 def test_concurrent_approve_converges_on_one_memory(session_factory) -> None:
     owner, item = proposal(session_factory)
+    engine, hook = pending_read_barrier(session_factory)
 
     def approve():
         return MemoryService(session_factory, clock=lambda: NOW).approve(
             owner.id, item.id
         )
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: approve(), range(2)))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: approve(), range(2)))
+    finally:
+        event.remove(engine, "after_cursor_execute", hook)
 
     assert results[0].id == results[1].id
     with session_factory() as session:
@@ -347,6 +471,7 @@ def test_concurrent_approve_converges_on_one_memory(session_factory) -> None:
 def test_concurrent_identical_edit_converges_on_one_memory(session_factory) -> None:
     owner, item = proposal(session_factory)
     future = NOW + timedelta(days=1)
+    engine, hook = pending_read_barrier(session_factory)
 
     def edit():
         return MemoryService(session_factory, clock=lambda: NOW).edit_and_approve(
@@ -356,12 +481,50 @@ def test_concurrent_identical_edit_converges_on_one_memory(session_factory) -> N
             follow_up_at=future,
         )
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: edit(), range(2)))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: edit(), range(2)))
+    finally:
+        event.remove(engine, "after_cursor_execute", hook)
 
     assert results[0].id == results[1].id
     with session_factory() as session:
         assert len(session.query(CompanionMemory).all()) == 1
+
+
+def test_concurrent_approve_and_reject_have_one_legal_winner(session_factory) -> None:
+    owner, item = proposal(session_factory)
+    engine, hook = pending_read_barrier(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+
+    def capture(action):
+        try:
+            return action()
+        except Exception as exc:
+            return exc
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [
+                future.result()
+                for future in (
+                    pool.submit(capture, lambda: service.approve(owner.id, item.id)),
+                    pool.submit(capture, lambda: service.reject(owner.id, item.id)),
+                )
+            ]
+    finally:
+        event.remove(engine, "after_cursor_execute", hook)
+
+    with session_factory() as session:
+        stored = session.get(MemoryProposal, item.id)
+        memories = session.scalar(select(func.count()).select_from(CompanionMemory))
+    assert stored.status in {"approved", "rejected"}
+    assert memories == (1 if stored.status == "approved" else 0)
+    assert all(
+        isinstance(result, (CompanionMemory, MemoryProposal, ProposalResolved))
+        for result in results
+    )
+    assert sum(isinstance(result, ProposalResolved) for result in results) == 1
 
 
 def test_reject_is_idempotent_and_approve_conflicts(session_factory) -> None:
@@ -472,6 +635,23 @@ def test_approve_rejects_a_follow_up_that_is_no_longer_future(session_factory) -
 
     with pytest.raises(InvalidFollowUpAt, match="invalid_follow_up_at"):
         service.approve(owner.id, item.id)
+    with session_factory() as session:
+        stored = session.get(MemoryProposal, item.id)
+        assert stored.status == "pending"
+        assert session.scalar(select(func.count()).select_from(CompanionMemory)) == 0
+
+
+def test_approve_rejects_legacy_sensitive_pending_proposal(session_factory) -> None:
+    owner, item = proposal(session_factory, content="I take sertraline daily")
+    service = MemoryService(session_factory, clock=lambda: NOW)
+
+    with pytest.raises(SensitiveMemoryContent, match="sensitive_memory_content"):
+        service.approve(owner.id, item.id)
+
+    with session_factory() as session:
+        stored = session.get(MemoryProposal, item.id)
+        assert stored.status == "pending"
+        assert session.scalar(select(func.count()).select_from(CompanionMemory)) == 0
 
 
 def test_descending_pagination_uses_id_tie_break(session_factory) -> None:

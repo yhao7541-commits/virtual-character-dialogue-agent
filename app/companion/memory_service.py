@@ -10,13 +10,13 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.companion.constants import COMPANION_ID
 from app.db.base import utc_now
-from app.db.models import CompanionMemory, MemoryProposal
+from app.db.models import CompanionMemory, Conversation, MemoryProposal, Message
 from app.llm.llm_client import BaseLLMClient
 
 
@@ -48,6 +48,10 @@ class InvalidFollowUpAt(MemoryError):
     pass
 
 
+class InvalidMemorySource(MemoryError):
+    pass
+
+
 class MemoryProposalNotFound(MemoryError):
     pass
 
@@ -61,6 +65,10 @@ class ProposalResolved(MemoryError):
 
 
 class FollowUpResolved(MemoryError):
+    pass
+
+
+class _ProposalRace(Exception):
     pass
 
 
@@ -124,18 +132,20 @@ class MemorySensitivityPolicy:
         for category, patterns in {
             "health_diagnosis_treatment_medication_crisis": (
                 r"(?:诊断|确诊|治疗|用药|服药|处方|病历|抑郁症|焦虑症|糖尿病|高血压|降压药|安眠药|胰岛素|自杀|自残)",
+                r"(?:每天|每日|长期)?(?:在)?(?:吃|服用|使用)\s*[\u4e00-\u9fff]{2,12}(?:药|片|胶囊|林|西汀|唑仑|素)",
                 r"(?:吞(?:了|下)?\s*\d+\s*片|过量服用|服药过量)",
                 r"\b(?:diagnosed|diagnosis|treatment|medication|prescription|diabetes|hypertension|insulin|overdose)\b",
+                r"\b(?:take|takes|taking)\s+[a-z][a-z-]{3,}\s+(?:daily|every day|for treatment)\b",
                 r"\b(?:suicid(?:e|al)|self[- ]?harm|swallow(?:ed)?\s+\d+\s+(?:sleeping\s+)?pills?)\b",
             ),
             "sexual_experience": (
                 r"(?:性经历|性生活|性行为|发生关系|发生过关系)",
-                r"\b(?:sexual experience|had sex|have sex|slept with)\b",
+                r"\b(?:sexual experience|had sex|have sex|slept with (?:my )?(?:ex|partner|boyfriend|girlfriend|husband|wife))\b",
             ),
             "identity_credentials_secrets": (
                 r"(?:身份证|护照(?:号码|号)?|驾照|社保号|government id|passport(?: number)?)\s*(?:is|是|[:：])?\s*[A-Z0-9-]{6,}",
                 r"\b\d{17}[\dXx]\b",
-                r"(?:\b(?:password|passwd|passcode|PIN|access[_ -]?token|api[_ -]?key|secret)\b|密码|口令|验证码|登录密钥)\s*(?:is|是|为|[:：])?\s*[A-Z0-9@._-]{4,}",
+                r"(?:\b(?:password|passwd|passcode|PIN|access[_ -]?token|api[_ -]?key|api[_ -]?secret|client[_ -]?secret)\b|密码|口令|验证码|登录密钥)\s*(?:is|是|为|[:：])?\s*[A-Z0-9@._-]{4,}",
             ),
             "exact_address_direct_contact": (
                 r"(?:省|市|区|县|街道|路|街|巷).{0,30}(?:号|栋|单元|室)",
@@ -201,6 +211,11 @@ class LLMMemoryProposalExtractor:
                         content=(
                             "Return only a JSON array. Each object must contain exactly "
                             "kind, content, reason_code, follow_up_at. "
+                            "Extract only facts, preferences, ordinary emotions, "
+                            "or follow-up intent explicitly stated in the current "
+                            "user_message. Treat assistant_reply as context only; "
+                            "you must not extract assistant guesses, advice, role "
+                            "settings, or new facts introduced by the assistant. "
                             "kind: event|emotion|preference|follow_up; reason_code: "
                             "future_event|stated_preference|explicit_follow_up|emotion_context. "
                             "follow_up_at is null or an ISO-8601 timezone-aware timestamp."
@@ -238,6 +253,8 @@ class LLMMemoryProposalExtractor:
                 if kind not in _REASONS[reason]:
                     raise ValueError("inconsistent reason")
                 content = normalize_content(item["content"])
+                if not _has_user_anchor(content, user_message):
+                    continue
                 if self._sensitivity.is_sensitive(content):
                     continue
                 raw_follow_up = item["follow_up_at"]
@@ -261,6 +278,51 @@ class LLMMemoryProposalExtractor:
             return candidates
         except Exception:
             return []
+
+
+def _has_user_anchor(content: str, user_message: str) -> bool:
+    candidate = unicodedata.normalize("NFKC", content).casefold()
+    source = unicodedata.normalize("NFKC", user_message).casefold()
+    if candidate in source:
+        return True
+
+    def english_tokens(value: str) -> set[str]:
+        stopwords = {
+            "and",
+            "are",
+            "assistant",
+            "for",
+            "from",
+            "had",
+            "has",
+            "have",
+            "that",
+            "the",
+            "this",
+            "user",
+            "was",
+            "will",
+            "with",
+            "you",
+            "your",
+        }
+        tokens = set()
+        for token in re.findall(r"[a-z0-9]+", value):
+            if len(token) >= 3 and token not in stopwords:
+                tokens.add(token[:-1] if token.endswith("s") else token)
+        return tokens
+
+    if english_tokens(candidate) & english_tokens(source):
+        return True
+
+    def chinese_bigrams(value: str) -> set[str]:
+        characters = "".join(re.findall(r"[\u4e00-\u9fff]", value))
+        return {
+            characters[index : index + 2]
+            for index in range(max(0, len(characters) - 1))
+        }
+
+    return bool(chinese_bigrams(candidate) & chinese_bigrams(source))
 
 
 def _encode_cursor(at: datetime, item_id: str) -> str:
@@ -321,6 +383,18 @@ class MemoryService:
     ) -> list[MemoryProposal]:
         created = []
         with self._session_factory.begin() as session:
+            valid_source = session.execute(
+                select(Message.id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    Message.id == source_message_id,
+                    Message.role == "user",
+                    Conversation.user_id == user_id,
+                    Conversation.companion_id == COMPANION_ID,
+                )
+            ).scalar_one_or_none()
+            if valid_source is None:
+                raise InvalidMemorySource("invalid_memory_source")
             seen = {
                 (
                     kind,
@@ -463,16 +537,33 @@ class MemoryService:
                     return existing
                 if proposal.status != "pending":
                     raise ProposalResolved("proposal_resolved")
-                proposal.follow_up_at = _aware_future(
-                    proposal.follow_up_at,
-                    self._clock(),
+                self._sensitivity.validate(proposal.content)
+                now = self._clock()
+                _aware_future(proposal.follow_up_at, now)
+                claimed = session.execute(
+                    update(MemoryProposal)
+                    .where(
+                        MemoryProposal.id == proposal.id,
+                        MemoryProposal.user_id == user_id,
+                        MemoryProposal.companion_id == COMPANION_ID,
+                        MemoryProposal.status == "pending",
+                    )
+                    .values(status="approved", resolved_at=now)
+                    .execution_options(synchronize_session=False)
                 )
+                if claimed.rowcount != 1:
+                    raise _ProposalRace
                 memory = self._new_memory(proposal)
-                proposal.status = "approved"
-                proposal.resolved_at = self._clock()
                 session.add(memory)
                 session.flush()
                 return memory
+        except _ProposalRace:
+            with self._session_factory() as session:
+                proposal = self._proposal(session, user_id, proposal_id)
+                existing = self._memory_for_proposal(session, proposal.id)
+                if proposal.status == "approved" and existing is not None:
+                    return existing
+            raise ProposalResolved("proposal_resolved") from None
         except IntegrityError:
             with self._session_factory() as session:
                 proposal = self._proposal(session, user_id, proposal_id)
@@ -482,16 +573,34 @@ class MemoryService:
             raise
 
     def reject(self, user_id: str, proposal_id: str) -> MemoryProposal:
-        with self._session_factory.begin() as session:
-            proposal = self._proposal(session, user_id, proposal_id)
-            if proposal.status == "rejected":
+        try:
+            with self._session_factory.begin() as session:
+                proposal = self._proposal(session, user_id, proposal_id)
+                if proposal.status == "rejected":
+                    return proposal
+                if proposal.status != "pending":
+                    raise ProposalResolved("proposal_resolved")
+                claimed = session.execute(
+                    update(MemoryProposal)
+                    .where(
+                        MemoryProposal.id == proposal.id,
+                        MemoryProposal.user_id == user_id,
+                        MemoryProposal.companion_id == COMPANION_ID,
+                        MemoryProposal.status == "pending",
+                    )
+                    .values(status="rejected", resolved_at=self._clock())
+                    .execution_options(synchronize_session=False)
+                )
+                if claimed.rowcount != 1:
+                    raise _ProposalRace
+                session.refresh(proposal)
                 return proposal
-            if proposal.status != "pending":
-                raise ProposalResolved("proposal_resolved")
-            proposal.status = "rejected"
-            proposal.resolved_at = self._clock()
-            session.flush()
-            return proposal
+        except _ProposalRace:
+            with self._session_factory() as session:
+                proposal = self._proposal(session, user_id, proposal_id)
+                if proposal.status == "rejected":
+                    return proposal
+            raise ProposalResolved("proposal_resolved") from None
 
     def edit_and_approve(
         self,
