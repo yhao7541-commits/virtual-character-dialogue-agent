@@ -79,7 +79,7 @@ export function clearPendingScope(
   }
 }
 
-export function clearAllPendingTurns(): void {
+export function clearAllProductChatState(): void {
   readIndex().forEach((key) => sessionStorage.removeItem(key));
   sessionStorage.removeItem(INDEX_KEY);
 }

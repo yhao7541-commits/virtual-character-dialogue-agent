@@ -111,7 +111,12 @@ def test_pending_turn_store_is_session_scoped_and_never_uses_local_storage() -> 
     assert "requestId" in store
     assert "followUpMemoryId" in store
     assert "createdAt" in store
-    for operation in ("savePendingTurn", "loadPendingTurn", "clearPendingScope", "clearAllPendingTurns"):
+    for operation in (
+        "savePendingTurn",
+        "loadPendingTurn",
+        "clearPendingScope",
+        "clearAllProductChatState",
+    ):
         assert f"function {operation}" in store
 
 
@@ -119,9 +124,16 @@ def test_auth_lifecycle_clears_pending_turns() -> None:
     auth_store = source("stores/authStore.ts")
 
     assert 'from "./productChatStore"' in auth_store
-    assert auth_store.count("clearAllPendingTurns()") >= 2
+    assert auth_store.count("clearAllProductChatState()") >= 3
     assert "state.user?.id" in auth_store
     assert "state.user.id !== auth.user.id" in auth_store
+    set_user_start = auth_store.index("export function setAuthUser")
+    set_user_end = auth_store.index("export function clearAuth")
+    set_user = auth_store[set_user_start:set_user_end]
+    assert "state.user?.id && state.user.id !== user.id" in set_user
+    assert set_user.index("clearAllProductChatState()") < set_user.index(
+        "state = { ...state, user }"
+    )
 
 
 def test_product_home_is_a_fixed_chinese_companion_chat() -> None:
@@ -171,6 +183,54 @@ def test_product_chat_preserves_request_id_until_outcome_is_known() -> None:
     assert "follow_up_unavailable" in product_home
     assert "savePendingTurn" in product_home
     assert "clearPendingScope" in product_home
+
+
+def test_product_chat_distinguishes_follow_up_errors_from_conversation_errors() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    assert "isFollowUpInvalidError(caught)" in product_home
+    assert "isConversationInvalidError(caught)" in product_home
+    assert '"follow_up_not_found"' in product_home
+    assert '"follow_up_unavailable"' in product_home
+    assert '"conversation_not_found"' in product_home
+    assert '"conversation_unavailable"' in product_home
+    assert "setFollowUpMemoryId(null)" in product_home
+    assert "setFollowUp(null)" in product_home
+    assert "clearPendingScope(accountId, conversationId)" in product_home
+    assert "再次发送会使用新的请求" in product_home
+    assert "if (saved)" in product_home
+    assert "else {" in product_home
+
+
+def test_product_chat_guards_async_state_by_generation_and_identity() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    assert "const generationRef = useRef(0)" in product_home
+    assert "const accountIdRef = useRef(user.id)" in product_home
+    assert "const conversationIdRef = useRef<string | null>(null)" in product_home
+    assert "function isCurrent(" in product_home
+    assert "generation === generationRef.current" in product_home
+    assert "accountId === accountIdRef.current" in product_home
+    assert "conversationId === conversationIdRef.current" in product_home
+    assert "const generation = generationRef.current" in product_home
+    assert "const accountId = user.id" in product_home
+    assert "const conversationId = conversation.id" in product_home
+    assert product_home.count("if (!isCurrent(") >= 6
+    assert product_home.count("generationRef.current += 1") >= 2
+    assert "const generation = ++generationRef.current" in product_home
+    logout_start = product_home.index("async function handleLogout")
+    logout_end = product_home.index("async function loadOlderMessages")
+    logout_flow = product_home[logout_start:logout_end]
+    assert "const generation = generationRef.current" in logout_flow
+    assert "if (!isCurrent(" in logout_flow
+    assert "async function handleSubmit" not in product_home
+    assert "generation={generationRef.current}" in product_home
+    proposal_start = product_home.index("function ProposalCard")
+    proposal_end = product_home.index("function mergeMessages")
+    proposal_flow = product_home[proposal_start:proposal_end]
+    assert "if (!isCurrent(generation, accountId, conversationId)) return" in (
+        proposal_flow
+    )
 
 
 def test_due_follow_up_is_rendered_only_after_show_succeeds() -> None:
