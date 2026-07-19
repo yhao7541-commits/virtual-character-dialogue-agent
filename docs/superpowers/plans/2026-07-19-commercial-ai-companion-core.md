@@ -197,19 +197,19 @@ git commit -m "feat: add companion core data model"
 - Modify: `tests/unit/test_conversation_service.py`
 - Modify: `tests/integration/test_v1_conversations_api.py`
 
-- [ ] **Step 1：写失败测试**
+- [x] **Step 1：写失败测试**
 
 测试默认 `limit=50`、范围 `1..100`、最新页选择、页内升序、下一页无重复，
 以及格式错误或结构不合法的游标返回 `422 invalid_cursor`。游标编码 `(created_at, id)`，
 但对客户端保持不透明。
 
-- [ ] **Step 2：确认失败**
+- [x] **Step 2：确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_conversation_service.py tests/integration/test_v1_conversations_api.py -q
 ```
 
-- [ ] **Step 3：实现最小分页**
+- [x] **Step 3：实现最小分页**
 
 让消息响应变为：
 
@@ -220,7 +220,7 @@ git commit -m "feat: add companion core data model"
 服务按 `(created_at, id)` 倒序取 `limit + 1`，截断后反转为升序返回；游标使用
 URL-safe Base64 编码的版本化 JSON，并严格校验形状和时间。
 
-- [ ] **Step 4：验证并提交**
+- [x] **Step 4：验证并提交**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_conversation_service.py tests/integration/test_v1_conversations_api.py -q
