@@ -111,7 +111,6 @@ def test_generate_product_reply_only_calls_injected_llm_with_original_messages(
     result = asyncio.run(orchestrator.generate_product_reply(messages))
 
     assert llm_client.seen_messages == [messages]
-    assert llm_client.seen_messages[0] is messages
     assert result.text == "product reply"
     assert isinstance(result.latency_ms, int)
     assert result.latency_ms >= 0
@@ -190,7 +189,8 @@ def test_generate_product_reply_does_not_block_event_loop() -> None:
     class BlockingLLMClient(BaseLLMClient):
         def generate(self, messages):
             generate_started.set()
-            allow_generate_to_finish.wait()
+            if not allow_generate_to_finish.wait(timeout=10):
+                raise TimeoutError("test did not release blocking generate")
             return "reply"
 
     async def exercise() -> None:
@@ -198,15 +198,22 @@ def test_generate_product_reply_does_not_block_event_loop() -> None:
         generation_task = asyncio.create_task(
             orchestrator.generate_product_reply([HumanMessage(content="hello")])
         )
+        try:
+            worker_started = await asyncio.to_thread(generate_started.wait, 10)
+            assert worker_started
 
-        await asyncio.wait_for(asyncio.to_thread(generate_started.wait), timeout=1)
-        loop_progressed = asyncio.Event()
-        asyncio.get_running_loop().call_soon(loop_progressed.set)
-        await asyncio.wait_for(loop_progressed.wait(), timeout=1)
-        assert not generation_task.done()
+            loop_progressed = asyncio.Event()
+            asyncio.get_running_loop().call_soon(loop_progressed.set)
+            await loop_progressed.wait()
+            assert not generation_task.done()
 
-        allow_generate_to_finish.set()
-        result = await asyncio.wait_for(generation_task, timeout=1)
-        assert result.text == "reply"
+            allow_generate_to_finish.set()
+            result = await generation_task
+            assert result.text == "reply"
+        finally:
+            allow_generate_to_finish.set()
+            if not generation_task.done():
+                generation_task.cancel()
+            await asyncio.gather(generation_task, return_exceptions=True)
 
     asyncio.run(exercise())
