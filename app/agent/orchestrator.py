@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from time import perf_counter
 from typing import Any, Protocol
+
+from langchain_core.messages import BaseMessage
 
 from app.agent.conversation_store import insert_message, update_message_metadata, upsert_conversation
 from app.agent.conversation_summary import update_conversation_summary
@@ -26,6 +30,27 @@ from app.rag.mcp_adapter import create_rag_adapter
 from app.rag.rag_adapter import RAGAdapter
 
 _AUTO_RAG_ADAPTER = object()
+
+
+@dataclass(frozen=True)
+class ProductGeneration:
+    text: str
+    latency_ms: int
+    provider: str | None
+    model: str | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.text, str) or not self.text.strip():
+            raise ValueError("product generation text must be a non-empty string")
+        if (
+            not isinstance(self.latency_ms, int)
+            or isinstance(self.latency_ms, bool)
+            or self.latency_ms < 0
+        ):
+            raise ValueError("product generation latency_ms must be a nonnegative integer")
+        object.__setattr__(self, "text", self.text.strip())
+        object.__setattr__(self, "provider", _optional_metadata(self.provider, "provider"))
+        object.__setattr__(self, "model", _optional_metadata(self.model, "model"))
 
 
 class AgentGraph(Protocol):
@@ -61,6 +86,8 @@ class AgentOrchestrator:
         background_scheduler: BackgroundTaskScheduler | None = None,
     ) -> None:
         resolved_settings = settings or get_settings()
+        self._product_provider = resolved_settings.llm_provider.strip() or None
+        self._product_model = resolved_settings.llm_model.strip() or None
         self.llm_client = llm_client or create_llm_client(resolved_settings)
         self.memory_enabled = resolved_settings.memory_enabled
         self.memory_llm_client = memory_llm_client or create_memory_llm_client(
@@ -94,6 +121,30 @@ class AgentOrchestrator:
                 ("call_llm", "finalize"),
             ],
             conditional_edges={},
+        )
+
+    async def generate_product_reply(
+        self,
+        messages: list[BaseMessage],
+    ) -> ProductGeneration:
+        if (
+            not isinstance(messages, list)
+            or not messages
+            or not all(isinstance(message, BaseMessage) for message in messages)
+        ):
+            raise ValueError("messages must be a non-empty list of BaseMessage instances")
+
+        started_at = perf_counter()
+        reply = await asyncio.to_thread(self.llm_client.generate, messages)
+        latency_ms = int((perf_counter() - started_at) * 1000)
+        if not isinstance(reply, str) or not reply.strip():
+            raise ValueError("LLM generate must return a non-empty string")
+
+        return ProductGeneration(
+            text=reply,
+            latency_ms=latency_ms,
+            provider=self._product_provider,
+            model=self._product_model,
         )
 
     async def chat(
@@ -302,3 +353,11 @@ def _required_graph_reply(final_state: Mapping[str, Any]) -> str:
     if not isinstance(reply, str) or not reply.strip():
         raise ValueError("Agent graph must return a non-empty reply")
     return reply.strip()
+
+
+def _optional_metadata(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"product generation {field_name} must be a string or None")
+    return value.strip() or None
