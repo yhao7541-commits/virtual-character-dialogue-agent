@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from app.db.models import Conversation, Message, User
+from app.db.models import CompanionMemory, Conversation, MemoryProposal, Message, User
 
 
 SupportPreference = Literal["listen", "comfort", "problem_solve"]
@@ -145,4 +145,70 @@ class MessageResponse(APIModel):
 
 class MessagePageResponse(APIModel):
     items: list[MessageResponse]
+    next_cursor: str | None
+
+
+class MemoryProposalPatchRequest(APIModel):
+    content: str | None = None
+    follow_up_at: str | None = None
+
+
+class MemoryPatchRequest(APIModel):
+    content: str | None = None
+    follow_up_at: str | None = None
+
+
+class MemoryProposalResponse(APIModel):
+    id: str
+    kind: str
+    content: str
+    reason_code: str
+    follow_up_at: datetime | None
+    status: str
+    created_at: datetime
+    resolved_at: datetime | None
+
+    @classmethod
+    def from_proposal(cls, proposal: MemoryProposal) -> MemoryProposalResponse:
+        return cls(
+            id=proposal.id,
+            kind=proposal.kind,
+            content=proposal.content,
+            reason_code=proposal.reason_code,
+            follow_up_at=proposal.follow_up_at,
+            status=proposal.status,
+            created_at=proposal.created_at,
+            resolved_at=proposal.resolved_at,
+        )
+
+
+class MemoryResponse(APIModel):
+    id: str
+    kind: str
+    content: str
+    follow_up_at: datetime | None
+    follow_up_status: str
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_memory(cls, memory: CompanionMemory) -> MemoryResponse:
+        return cls(
+            id=memory.id,
+            kind=memory.kind,
+            content=memory.content,
+            follow_up_at=memory.follow_up_at,
+            follow_up_status=memory.follow_up_status,
+            created_at=memory.created_at,
+            updated_at=memory.updated_at,
+        )
+
+
+class MemoryProposalPageResponse(APIModel):
+    items: list[MemoryProposalResponse]
+    next_cursor: str | None
+
+
+class MemoryPageResponse(APIModel):
+    items: list[MemoryResponse]
     next_cursor: str | None

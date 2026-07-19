@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.companion.memory_service import (
+    FollowUpResolved,
+    InvalidCursor,
+    InvalidFollowUpAt,
+    LLMMemoryProposalExtractor,
+    MemoryCandidate,
+    MemoryNotFound,
+    MemoryProposalNotFound,
+    MemorySensitivityPolicy,
+    MemoryService,
+    ProposalResolved,
+    SensitiveMemoryContent,
+)
+from app.db.base import Base
+from app.db.models import CompanionMemory, MemoryProposal, Message, User
+from app.db.session import create_session_factory
+from app.llm.llm_client import BaseLLMClient
+
+
+NOW = datetime(2026, 7, 19, 12, tzinfo=UTC)
+
+
+class StubLLM(BaseLLMClient):
+    def __init__(self, result: str | Exception) -> None:
+        self.result = result
+
+    def generate(self, messages) -> str:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.fixture
+def session_factory(tmp_path: Path) -> sessionmaker[Session]:
+    factory = create_session_factory(f"sqlite:///{(tmp_path / 'memory.db').as_posix()}")
+    engine = factory.kw["bind"]
+    Base.metadata.create_all(engine)
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def seed(session_factory, email="owner@example.com"):
+    with session_factory.begin() as session:
+        user = User(email_normalized=email, password_hash="hash")
+        session.add(user)
+        session.flush()
+        message = Message(
+            conversation_id=None,
+            role="user",
+            content="source",
+        )
+        # The source FK requires a conversation. Keep setup local to the model contract.
+        from app.db.models import Conversation
+
+        conversation = Conversation(user_id=user.id, companion_id="character_001")
+        session.add(conversation)
+        session.flush()
+        message.conversation_id = conversation.id
+        session.add(message)
+    return user, message
+
+
+def proposal(session_factory, *, content="likes tea", follow_up_at=None, **values):
+    user, message = seed(session_factory, values.pop("email", "owner@example.com"))
+    with session_factory.begin() as session:
+        item = MemoryProposal(
+            user_id=user.id,
+            companion_id=values.pop("companion_id", "character_001"),
+            source_message_id=message.id,
+            kind=values.pop("kind", "preference"),
+            content=content,
+            reason_code=values.pop("reason_code", "stated_preference"),
+            follow_up_at=follow_up_at,
+            status=values.pop("status", "pending"),
+            **values,
+        )
+        session.add(item)
+    return user, item
+
+
+def test_llm_extractor_is_strict_normalizes_and_deduplicates() -> None:
+    raw = [
+        {
+            "kind": "preference",
+            "content": "  likes\u3000Ｔｅａ  ",
+            "reason_code": "stated_preference",
+            "follow_up_at": None,
+        },
+        {
+            "kind": "preference",
+            "content": "likes Tea",
+            "reason_code": "stated_preference",
+            "follow_up_at": None,
+        },
+    ]
+    extractor = LLMMemoryProposalExtractor(StubLLM(json.dumps(raw)), clock=lambda: NOW)
+
+    result = extractor.extract("I like tea", "I will remember that")
+
+    assert result == [
+        MemoryCandidate(
+            kind="preference",
+            content="likes Tea",
+            reason_code="stated_preference",
+            follow_up_at=None,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "not json",
+        "{}",
+        '[{"kind":"preference","kind":"emotion","content":"x",'
+        '"reason_code":"stated_preference","follow_up_at":null}]',
+        '[{"kind":"unknown","content":"x","reason_code":"stated_preference",'
+        '"follow_up_at":null}]',
+        '[{"kind":"preference","content":"x","reason_code":"stated_preference",'
+        '"follow_up_at":null,"extra":true}]',
+        json.dumps(
+            [
+                {
+                    "kind": "event",
+                    "content": "x" * 501,
+                    "reason_code": "future_event",
+                    "follow_up_at": "2026-07-20T00:00:00+00:00",
+                }
+            ]
+        ),
+        json.dumps(
+            [
+                {
+                    "kind": "follow_up",
+                    "content": "ask later",
+                    "reason_code": "explicit_follow_up",
+                    "follow_up_at": "2026-07-20T00:00:00",
+                }
+            ]
+        ),
+    ],
+)
+def test_llm_extractor_safely_downgrades_invalid_output(raw: str) -> None:
+    extractor = LLMMemoryProposalExtractor(StubLLM(raw), clock=lambda: NOW)
+    assert extractor.extract("user", "assistant") == []
+
+
+def test_llm_extractor_safely_downgrades_model_error() -> None:
+    extractor = LLMMemoryProposalExtractor(StubLLM(RuntimeError("secret")), clock=lambda: NOW)
+    assert extractor.extract("user", "assistant") == []
+
+
+def test_llm_extractor_drops_only_sensitive_candidates() -> None:
+    raw = json.dumps(
+        [
+            {
+                "kind": "preference",
+                "content": "我的密码是 hunter2",
+                "reason_code": "stated_preference",
+                "follow_up_at": None,
+            },
+            {
+                "kind": "emotion",
+                "content": "今天有点难过",
+                "reason_code": "emotion_context",
+                "follow_up_at": None,
+            },
+        ]
+    )
+    extractor = LLMMemoryProposalExtractor(StubLLM(raw), clock=lambda: NOW)
+
+    assert extractor.extract("user", "assistant") == [
+        MemoryCandidate("emotion", "今天有点难过", "emotion_context", None)
+    ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "my password is hunter2",
+        "身份证号 110101199001011234",
+        "医生诊断我抑郁并让我服药",
+        "我的性经历",
+        "北京市朝阳区建国路88号3单元",
+        "call me at 13800138000",
+        "email me at me@example.com",
+        "银行卡 6222020202020202 欠债 3 万",
+    ],
+)
+def test_sensitivity_policy_blocks_all_required_categories(content: str) -> None:
+    policy = MemorySensitivityPolicy()
+    assert policy.is_sensitive(content)
+    with pytest.raises(SensitiveMemoryContent, match="sensitive_memory_content"):
+        policy.validate(content)
+
+
+def test_sensitivity_policy_allows_normal_companion_context() -> None:
+    policy = MemorySensitivityPolicy()
+    for content in ["喜欢乌龙茶", "下周去看电影", "今天有点难过"]:
+        assert not policy.is_sensitive(content)
+        assert policy.validate(content) == content
+
+
+def test_create_proposals_deduplicates_within_source_message(session_factory) -> None:
+    owner, message = seed(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    candidates = [
+        MemoryCandidate("emotion", "  有点   难过 ", "emotion_context", None),
+        MemoryCandidate("emotion", "有点 难过", "emotion_context", None),
+    ]
+
+    first = service.create_proposals(owner.id, message.id, candidates)
+    second = service.create_proposals(owner.id, message.id, candidates)
+
+    assert len(first) == 1
+    assert second == []
+
+
+def test_approve_is_idempotent_and_reject_conflicts(session_factory) -> None:
+    owner, item = proposal(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+
+    memory = service.approve(owner.id, item.id)
+    repeated = service.approve(owner.id, item.id)
+
+    assert repeated.id == memory.id
+    assert memory.follow_up_status == "none"
+    with pytest.raises(ProposalResolved, match="proposal_resolved"):
+        service.reject(owner.id, item.id)
+
+
+def test_concurrent_approve_converges_on_one_memory(session_factory) -> None:
+    owner, item = proposal(session_factory)
+
+    def approve():
+        return MemoryService(session_factory, clock=lambda: NOW).approve(
+            owner.id, item.id
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: approve(), range(2)))
+
+    assert results[0].id == results[1].id
+    with session_factory() as session:
+        assert len(session.query(CompanionMemory).all()) == 1
+
+
+def test_reject_is_idempotent_and_approve_conflicts(session_factory) -> None:
+    owner, item = proposal(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    rejected = service.reject(owner.id, item.id)
+    assert service.reject(owner.id, item.id).id == rejected.id
+    with pytest.raises(ProposalResolved):
+        service.approve(owner.id, item.id)
+
+
+def test_edit_approves_and_exact_repeat_is_idempotent(session_factory) -> None:
+    owner, item = proposal(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    future = NOW + timedelta(days=1)
+
+    memory = service.edit_and_approve(
+        owner.id, item.id, content="  trip   tomorrow ", follow_up_at=future
+    )
+    repeated = service.edit_and_approve(
+        owner.id, item.id, content="trip tomorrow", follow_up_at=future
+    )
+
+    assert repeated.id == memory.id
+    assert memory.content == "trip tomorrow"
+    assert memory.follow_up_status == "pending"
+    with pytest.raises(ProposalResolved):
+        service.edit_and_approve(owner.id, item.id, content="different")
+
+
+def test_patch_memory_follow_up_state_machine_and_delete(session_factory) -> None:
+    owner, item = proposal(session_factory, follow_up_at=NOW + timedelta(days=1))
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    memory = service.approve(owner.id, item.id)
+
+    cleared = service.update_memory(owner.id, memory.id, follow_up_at=None)
+    assert cleared.follow_up_at is None
+    assert cleared.follow_up_status == "none"
+    scheduled = service.update_memory(
+        owner.id, memory.id, follow_up_at=NOW + timedelta(days=2)
+    )
+    assert scheduled.follow_up_status == "pending"
+    service.delete_memory(owner.id, memory.id)
+    with pytest.raises(MemoryNotFound):
+        service.delete_memory(owner.id, memory.id)
+
+
+def test_resolved_follow_up_cannot_be_reactivated(session_factory) -> None:
+    owner, item = proposal(session_factory, follow_up_at=NOW + timedelta(days=1))
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    memory = service.approve(owner.id, item.id)
+    with session_factory.begin() as session:
+        stored = session.get(CompanionMemory, memory.id)
+        stored.follow_up_status = "completed"
+    with pytest.raises(FollowUpResolved, match="follow_up_resolved"):
+        service.update_memory(owner.id, memory.id, follow_up_at=NOW + timedelta(days=2))
+
+
+def test_time_validation_and_owner_isolation(session_factory) -> None:
+    owner, item = proposal(session_factory)
+    stranger, _ = seed(session_factory, "stranger@example.com")
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    with pytest.raises(MemoryProposalNotFound):
+        service.approve(stranger.id, item.id)
+    with pytest.raises(InvalidFollowUpAt):
+        service.edit_and_approve(
+            owner.id, item.id, follow_up_at=datetime(2026, 7, 20)
+        )
+    with pytest.raises(InvalidFollowUpAt):
+        service.edit_and_approve(owner.id, item.id, follow_up_at=NOW)
+
+
+def test_approve_rejects_a_follow_up_that_is_no_longer_future(session_factory) -> None:
+    owner, item = proposal(session_factory, follow_up_at=NOW - timedelta(minutes=1))
+    service = MemoryService(session_factory, clock=lambda: NOW)
+
+    with pytest.raises(InvalidFollowUpAt, match="invalid_follow_up_at"):
+        service.approve(owner.id, item.id)
+
+
+def test_descending_pagination_uses_id_tie_break(session_factory) -> None:
+    owner, first = proposal(session_factory)
+    with session_factory.begin() as session:
+        stored = session.get(MemoryProposal, first.id)
+        created_at = stored.created_at
+        second = MemoryProposal(
+            id="ffffffff-ffff-ffff-ffff-ffffffffffff",
+            user_id=owner.id,
+            companion_id="character_001",
+            source_message_id=stored.source_message_id,
+            kind="emotion",
+            content="calm",
+            reason_code="emotion_context",
+            status="pending",
+            created_at=created_at,
+        )
+        session.add(second)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    page1 = service.list_proposals(owner.id, limit=1)
+    page2 = service.list_proposals(owner.id, limit=1, before=page1.next_cursor)
+    assert [item.id for item in page1.items + page2.items] == [second.id, first.id]
+    with pytest.raises(InvalidCursor):
+        service.list_proposals(owner.id, before="bad!")

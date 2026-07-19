@@ -1,0 +1,603 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Protocol
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.companion.constants import COMPANION_ID
+from app.db.base import utc_now
+from app.db.models import CompanionMemory, MemoryProposal
+from app.llm.llm_client import BaseLLMClient
+
+
+MISSING = object()
+_KINDS = {"event", "emotion", "preference", "follow_up"}
+_REASONS = {
+    "future_event": {"event", "follow_up"},
+    "stated_preference": {"preference"},
+    "explicit_follow_up": {"follow_up"},
+    "emotion_context": {"emotion"},
+}
+_STATUSES = {"pending", "approved", "rejected", "edited"}
+_CURSOR_KEYS = {"v", "at", "id"}
+
+
+class MemoryError(Exception):
+    """Stable public memory-service error."""
+
+
+class InvalidCursor(MemoryError):
+    pass
+
+
+class SensitiveMemoryContent(MemoryError):
+    pass
+
+
+class InvalidFollowUpAt(MemoryError):
+    pass
+
+
+class MemoryProposalNotFound(MemoryError):
+    pass
+
+
+class MemoryNotFound(MemoryError):
+    pass
+
+
+class ProposalResolved(MemoryError):
+    pass
+
+
+class FollowUpResolved(MemoryError):
+    pass
+
+
+@dataclass(frozen=True)
+class MemoryCandidate:
+    kind: str
+    content: str
+    reason_code: str
+    follow_up_at: datetime | None
+
+
+@dataclass(frozen=True)
+class MemoryPage:
+    items: list[CompanionMemory]
+    next_cursor: str | None
+
+
+@dataclass(frozen=True)
+class ProposalPage:
+    items: list[MemoryProposal]
+    next_cursor: str | None
+
+
+class MemoryProposalExtractor(Protocol):
+    def extract(
+        self,
+        user_message: str,
+        assistant_reply: str,
+    ) -> list[MemoryCandidate]: ...
+
+
+def normalize_content(content: str) -> str:
+    if not isinstance(content, str):
+        raise ValueError("invalid memory content")
+    normalized = " ".join(unicodedata.normalize("NFKC", content).split())
+    if not 1 <= len(normalized) <= 500:
+        raise ValueError("invalid memory content")
+    return normalized
+
+
+def _aware_future(value: datetime | None, now: datetime) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise InvalidFollowUpAt("invalid_follow_up_at")
+    normalized = value.astimezone(UTC)
+    if normalized <= now.astimezone(UTC):
+        raise InvalidFollowUpAt("invalid_follow_up_at")
+    return normalized
+
+
+class MemorySensitivityPolicy:
+    _patterns = tuple(
+        re.compile(pattern, re.IGNORECASE)
+        for pattern in (
+            r"(?:\b(?:password|passwd|passcode|access[_ -]?token|api[_ -]?key|secret)\b|密码|口令|验证码)",
+            r"(?:身份证|护照|驾照|社保号|government id).{0,12}[A-Z0-9]{6,}",
+            r"\b\d{17}[\dXx]\b",
+            r"(?:诊断|治疗|用药|服药|处方|病历|抑郁症|焦虑症|自杀|自残|危机|doctor diagnosed|medication|prescription)",
+            r"(?:性经历|性生活|性行为|sexual experience)",
+            r"(?:省|市|区|县|街道|路|街|巷|号).{0,30}(?:号|栋|单元|室)",
+            r"\b1[3-9]\d{9}\b",
+            r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+            r"(?:银行卡|信用卡|卡号|支付|支付宝|微信支付|欠债|债务|贷款|收入|存款|bank account|credit card|debt)",
+            r"\b(?:\d[ -]?){13,19}\b",
+        )
+    )
+
+    def is_sensitive(self, content: str) -> bool:
+        normalized = unicodedata.normalize("NFKC", content)
+        return any(pattern.search(normalized) for pattern in self._patterns)
+
+    def validate(self, content: str) -> str:
+        if self.is_sensitive(content):
+            raise SensitiveMemoryContent("sensitive_memory_content")
+        return content
+
+
+def _strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+class LLMMemoryProposalExtractor:
+    def __init__(
+        self,
+        llm_client: BaseLLMClient,
+        *,
+        clock=utc_now,
+        sensitivity_policy: MemorySensitivityPolicy | None = None,
+    ) -> None:
+        self._llm_client = llm_client
+        self._clock = clock
+        self._sensitivity = sensitivity_policy or MemorySensitivityPolicy()
+
+    def extract(
+        self,
+        user_message: str,
+        assistant_reply: str,
+    ) -> list[MemoryCandidate]:
+        try:
+            raw = self._llm_client.generate(
+                [
+                    SystemMessage(
+                        content=(
+                            "Return only a JSON array. Each object must contain exactly "
+                            "kind, content, reason_code, follow_up_at. "
+                            "kind: event|emotion|preference|follow_up; reason_code: "
+                            "future_event|stated_preference|explicit_follow_up|emotion_context. "
+                            "follow_up_at is null or an ISO-8601 timezone-aware timestamp."
+                        )
+                    ),
+                    HumanMessage(
+                        content=json.dumps(
+                            {
+                                "user_message": user_message,
+                                "assistant_reply": assistant_reply,
+                            },
+                            ensure_ascii=False,
+                        )
+                    ),
+                ]
+            )
+            payload = json.loads(raw, object_pairs_hook=_strict_object)
+            if not isinstance(payload, list):
+                raise ValueError("not an array")
+            now = self._clock()
+            candidates: list[MemoryCandidate] = []
+            seen = set()
+            for item in payload:
+                if not isinstance(item, dict) or set(item) != {
+                    "kind",
+                    "content",
+                    "reason_code",
+                    "follow_up_at",
+                }:
+                    raise ValueError("invalid fields")
+                kind = item["kind"]
+                reason = item["reason_code"]
+                if kind not in _KINDS or reason not in _REASONS:
+                    raise ValueError("invalid enum")
+                if kind not in _REASONS[reason]:
+                    raise ValueError("inconsistent reason")
+                content = normalize_content(item["content"])
+                if self._sensitivity.is_sensitive(content):
+                    continue
+                raw_follow_up = item["follow_up_at"]
+                if raw_follow_up is None:
+                    follow_up_at = None
+                elif isinstance(raw_follow_up, str):
+                    follow_up_at = _aware_future(
+                        datetime.fromisoformat(raw_follow_up),
+                        now,
+                    )
+                else:
+                    raise ValueError("invalid follow up")
+                if reason in {"future_event", "explicit_follow_up"} and follow_up_at is None:
+                    raise ValueError("follow up required")
+                key = (kind, content, follow_up_at)
+                if key not in seen:
+                    seen.add(key)
+                    candidates.append(
+                        MemoryCandidate(kind, content, reason, follow_up_at)
+                    )
+            return candidates
+        except Exception:
+            return []
+
+
+def _encode_cursor(at: datetime, item_id: str) -> str:
+    payload = json.dumps(
+        {"v": 1, "at": at.astimezone(UTC).isoformat(), "id": item_id},
+        separators=(",", ":"),
+    ).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_cursor(value: str) -> tuple[datetime, str]:
+    try:
+        padding = "=" * (-len(value) % 4)
+        decoded = base64.b64decode(value + padding, altchars=b"-_", validate=True)
+        if base64.urlsafe_b64encode(decoded).decode().rstrip("=") != value:
+            raise ValueError
+        payload = json.loads(decoded, object_pairs_hook=_strict_object)
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != _CURSOR_KEYS
+            or type(payload["v"]) is not int
+            or payload["v"] != 1
+            or not isinstance(payload["id"], str)
+            or not payload["id"]
+        ):
+            raise ValueError
+        at = datetime.fromisoformat(payload["at"])
+        if at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError
+        return at.astimezone(UTC), payload["id"]
+    except (
+        binascii.Error,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        TypeError,
+        ValueError,
+    ):
+        raise InvalidCursor("invalid_cursor") from None
+
+
+class MemoryService:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        *,
+        clock=utc_now,
+        sensitivity_policy: MemorySensitivityPolicy | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._clock = clock
+        self._sensitivity = sensitivity_policy or MemorySensitivityPolicy()
+
+    def create_proposals(
+        self,
+        user_id: str,
+        source_message_id: str,
+        candidates: list[MemoryCandidate],
+    ) -> list[MemoryProposal]:
+        created = []
+        with self._session_factory.begin() as session:
+            seen = {
+                (
+                    kind,
+                    content,
+                    follow_up_at.astimezone(UTC) if follow_up_at else None,
+                )
+                for kind, content, follow_up_at in session.execute(
+                    select(
+                        MemoryProposal.kind,
+                        MemoryProposal.content,
+                        MemoryProposal.follow_up_at,
+                    ).where(
+                        MemoryProposal.user_id == user_id,
+                        MemoryProposal.companion_id == COMPANION_ID,
+                        MemoryProposal.source_message_id == source_message_id,
+                    )
+                )
+            }
+            for candidate in candidates:
+                content = normalize_content(candidate.content)
+                if self._sensitivity.is_sensitive(content):
+                    continue
+                follow_up_at = _aware_future(candidate.follow_up_at, self._clock())
+                if (
+                    candidate.kind not in _KINDS
+                    or candidate.reason_code not in _REASONS
+                    or candidate.kind not in _REASONS[candidate.reason_code]
+                    or (
+                        candidate.reason_code in {"future_event", "explicit_follow_up"}
+                        and follow_up_at is None
+                    )
+                ):
+                    continue
+                key = (candidate.kind, content, follow_up_at)
+                if key in seen:
+                    continue
+                seen.add(key)
+                proposal = MemoryProposal(
+                    user_id=user_id,
+                    companion_id=COMPANION_ID,
+                    source_message_id=source_message_id,
+                    kind=candidate.kind,
+                    content=content,
+                    reason_code=candidate.reason_code,
+                    follow_up_at=follow_up_at,
+                )
+                session.add(proposal)
+                created.append(proposal)
+        return created
+
+    def list_proposals(
+        self,
+        user_id: str,
+        *,
+        status: str = "pending",
+        limit: int = 50,
+        before: str | None = None,
+    ) -> ProposalPage:
+        if status not in _STATUSES:
+            raise ValueError("invalid proposal status")
+        statement = select(MemoryProposal).where(
+            MemoryProposal.user_id == user_id,
+            MemoryProposal.companion_id == COMPANION_ID,
+            MemoryProposal.status == status,
+        )
+        if before is not None:
+            at, item_id = _decode_cursor(before)
+            statement = statement.where(
+                or_(
+                    MemoryProposal.created_at < at,
+                    and_(
+                        MemoryProposal.created_at == at,
+                        MemoryProposal.id < item_id,
+                    ),
+                )
+            )
+        with self._session_factory() as session:
+            rows = list(
+                session.scalars(
+                    statement.order_by(
+                        MemoryProposal.created_at.desc(),
+                        MemoryProposal.id.desc(),
+                    ).limit(limit + 1)
+                )
+            )
+        items = rows[:limit]
+        cursor = (
+            _encode_cursor(items[-1].created_at, items[-1].id)
+            if len(rows) > limit
+            else None
+        )
+        return ProposalPage(items, cursor)
+
+    def list_memories(
+        self,
+        user_id: str,
+        *,
+        limit: int = 50,
+        before: str | None = None,
+    ) -> MemoryPage:
+        statement = select(CompanionMemory).where(
+            CompanionMemory.user_id == user_id,
+            CompanionMemory.companion_id == COMPANION_ID,
+            CompanionMemory.deleted_at.is_(None),
+        )
+        if before is not None:
+            at, item_id = _decode_cursor(before)
+            statement = statement.where(
+                or_(
+                    CompanionMemory.updated_at < at,
+                    and_(
+                        CompanionMemory.updated_at == at,
+                        CompanionMemory.id < item_id,
+                    ),
+                )
+            )
+        with self._session_factory() as session:
+            rows = list(
+                session.scalars(
+                    statement.order_by(
+                        CompanionMemory.updated_at.desc(),
+                        CompanionMemory.id.desc(),
+                    ).limit(limit + 1)
+                )
+            )
+        items = rows[:limit]
+        cursor = (
+            _encode_cursor(items[-1].updated_at, items[-1].id)
+            if len(rows) > limit
+            else None
+        )
+        return MemoryPage(items, cursor)
+
+    def approve(self, user_id: str, proposal_id: str) -> CompanionMemory:
+        try:
+            with self._session_factory.begin() as session:
+                proposal = self._proposal(session, user_id, proposal_id)
+                existing = self._memory_for_proposal(session, proposal.id)
+                if proposal.status == "approved" and existing is not None:
+                    return existing
+                if proposal.status != "pending":
+                    raise ProposalResolved("proposal_resolved")
+                proposal.follow_up_at = _aware_future(
+                    proposal.follow_up_at,
+                    self._clock(),
+                )
+                memory = self._new_memory(proposal)
+                proposal.status = "approved"
+                proposal.resolved_at = self._clock()
+                session.add(memory)
+                session.flush()
+                return memory
+        except IntegrityError:
+            with self._session_factory() as session:
+                proposal = self._proposal(session, user_id, proposal_id)
+                existing = self._memory_for_proposal(session, proposal.id)
+                if existing is not None and proposal.status == "approved":
+                    return existing
+            raise
+
+    def reject(self, user_id: str, proposal_id: str) -> MemoryProposal:
+        with self._session_factory.begin() as session:
+            proposal = self._proposal(session, user_id, proposal_id)
+            if proposal.status == "rejected":
+                return proposal
+            if proposal.status != "pending":
+                raise ProposalResolved("proposal_resolved")
+            proposal.status = "rejected"
+            proposal.resolved_at = self._clock()
+            session.flush()
+            return proposal
+
+    def edit_and_approve(
+        self,
+        user_id: str,
+        proposal_id: str,
+        *,
+        content=MISSING,
+        follow_up_at=MISSING,
+    ) -> CompanionMemory:
+        if content is MISSING and follow_up_at is MISSING:
+            raise ValueError("at least one field is required")
+        with self._session_factory.begin() as session:
+            proposal = self._proposal(session, user_id, proposal_id)
+            final_content = (
+                proposal.content if content is MISSING else normalize_content(content)
+            )
+            self._sensitivity.validate(final_content)
+            requested_follow_up = (
+                proposal.follow_up_at
+                if follow_up_at is MISSING
+                else _aware_future(follow_up_at, self._clock())
+            )
+            if proposal.status == "edited":
+                existing = self._memory_for_proposal(session, proposal.id)
+                if (
+                    existing is not None
+                    and proposal.content == final_content
+                    and proposal.follow_up_at == requested_follow_up
+                ):
+                    return existing
+                raise ProposalResolved("proposal_resolved")
+            if proposal.status != "pending":
+                raise ProposalResolved("proposal_resolved")
+            final_follow_up = (
+                _aware_future(requested_follow_up, self._clock())
+                if follow_up_at is MISSING
+                else requested_follow_up
+            )
+            proposal.content = final_content
+            proposal.follow_up_at = final_follow_up
+            proposal.status = "edited"
+            proposal.resolved_at = self._clock()
+            memory = self._new_memory(proposal)
+            session.add(memory)
+            session.flush()
+            return memory
+
+    def update_memory(
+        self,
+        user_id: str,
+        memory_id: str,
+        *,
+        content=MISSING,
+        follow_up_at=MISSING,
+    ) -> CompanionMemory:
+        if content is MISSING and follow_up_at is MISSING:
+            raise ValueError("at least one field is required")
+        with self._session_factory.begin() as session:
+            memory = self._memory(session, user_id, memory_id)
+            if content is not MISSING:
+                normalized = normalize_content(content)
+                self._sensitivity.validate(normalized)
+                memory.content = normalized
+            if follow_up_at is not MISSING:
+                if memory.follow_up_status in {"dismissed", "completed"}:
+                    if memory.follow_up_at != follow_up_at:
+                        raise FollowUpResolved("follow_up_resolved")
+                else:
+                    normalized_at = _aware_future(follow_up_at, self._clock())
+                    memory.follow_up_at = normalized_at
+                    memory.follow_up_status = (
+                        "none" if normalized_at is None else "pending"
+                    )
+                    memory.follow_up_shown_at = None
+                    memory.follow_up_resolved_at = None
+            memory.updated_at = self._clock()
+            session.flush()
+            return memory
+
+    def delete_memory(self, user_id: str, memory_id: str) -> None:
+        with self._session_factory.begin() as session:
+            memory = self._memory(session, user_id, memory_id)
+            memory.deleted_at = self._clock()
+
+    def _proposal(
+        self, session: Session, user_id: str, proposal_id: str
+    ) -> MemoryProposal:
+        proposal = session.execute(
+            select(MemoryProposal)
+            .where(
+                MemoryProposal.id == proposal_id,
+                MemoryProposal.user_id == user_id,
+                MemoryProposal.companion_id == COMPANION_ID,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if proposal is None:
+            raise MemoryProposalNotFound("memory_proposal_not_found")
+        return proposal
+
+    def _memory(
+        self, session: Session, user_id: str, memory_id: str
+    ) -> CompanionMemory:
+        memory = session.execute(
+            select(CompanionMemory)
+            .where(
+                CompanionMemory.id == memory_id,
+                CompanionMemory.user_id == user_id,
+                CompanionMemory.companion_id == COMPANION_ID,
+                CompanionMemory.deleted_at.is_(None),
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if memory is None:
+            raise MemoryNotFound("memory_not_found")
+        return memory
+
+    @staticmethod
+    def _memory_for_proposal(
+        session: Session, proposal_id: str
+    ) -> CompanionMemory | None:
+        return session.execute(
+            select(CompanionMemory).where(
+                CompanionMemory.proposal_id == proposal_id
+            )
+        ).scalar_one_or_none()
+
+    @staticmethod
+    def _new_memory(proposal: MemoryProposal) -> CompanionMemory:
+        return CompanionMemory(
+            user_id=proposal.user_id,
+            companion_id=proposal.companion_id,
+            proposal_id=proposal.id,
+            kind=proposal.kind,
+            content=proposal.content,
+            follow_up_at=proposal.follow_up_at,
+            follow_up_status="pending" if proposal.follow_up_at else "none",
+        )
