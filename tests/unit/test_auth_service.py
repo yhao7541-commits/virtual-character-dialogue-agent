@@ -455,6 +455,41 @@ def test_complete_onboarding_requires_explicit_ai_disclosure_acknowledgement(
         assert stored_user.ai_disclosure_acknowledged_at is None
 
 
+def test_update_support_preference_does_not_acknowledge_ai_disclosure(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, raw_token = register(service)
+
+    updated_user = service.update_support_preference(raw_token, "comfort")
+
+    assert updated_user.support_preference == "comfort"
+    assert updated_user.ai_disclosure_acknowledged_at is None
+    with session_factory() as database_session:
+        stored_user = database_session.get(User, user.id)
+        assert stored_user is not None
+        assert stored_user.support_preference == "comfort"
+        assert stored_user.ai_disclosure_acknowledged_at is None
+
+
+def test_update_support_preference_rejects_invalid_or_unauthenticated_requests(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, raw_token = register(service)
+
+    with pytest.raises(AuthError, match="Onboarding could not be completed"):
+        service.update_support_preference(raw_token, "give_advice")
+    with pytest.raises(AuthenticationError, match="Authentication required"):
+        service.update_support_preference("unknown-token", "listen")
+
+    with session_factory() as database_session:
+        stored_user = database_session.get(User, user.id)
+        assert stored_user is not None
+        assert stored_user.support_preference is None
+        assert stored_user.ai_disclosure_acknowledged_at is None
+
+
 def test_delete_account_requires_current_password_and_revokes_all_sessions(
     service: AuthService,
     session_factory: sessionmaker[Session],

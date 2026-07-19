@@ -5,10 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import FastAPI
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.orchestrator import AgentOrchestrator
 from app.characters.character_manager import CharacterManager
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
+from app.db.session import create_session_factory
 
 
 def register_middleware(app: FastAPI) -> None:
@@ -23,7 +25,8 @@ def register_app_state(
     asr_client: Any | None = None,
     tts_client: Any | None = None,
     voice_clone_client: Any | None = None,
-    settings: Settings | None = None,
+    settings: Settings,
+    session_factory: sessionmaker[Session],
 ) -> None:
     app.state.orchestrator = (
         orchestrator if orchestrator is not None else AgentOrchestrator(settings=settings)
@@ -34,6 +37,8 @@ def register_app_state(
     app.state.asr_client = asr_client
     app.state.tts_client = tts_client
     app.state.voice_clone_client = voice_clone_client
+    app.state.settings = settings
+    app.state.session_factory = session_factory
 
 
 def register_routers(app: FastAPI) -> None:
@@ -43,8 +48,10 @@ def register_routers(app: FastAPI) -> None:
     from app.api.health import router as health_router
     from app.api.memory import router as memory_router
     from app.api.voice import router as voice_router
+    from app.api.v1.router import router as v1_router
 
     app.include_router(health_router)
+    app.include_router(v1_router)
     app.include_router(chat_router, prefix="/api")
     app.include_router(characters_router, prefix="/api")
     app.include_router(memory_router, prefix="/api")
@@ -60,7 +67,12 @@ def create_app(
     tts_client: Any | None = None,
     voice_clone_client: Any | None = None,
     settings: Settings | None = None,
+    session_factory: sessionmaker[Session] | None = None,
 ) -> FastAPI:
+    resolved_settings = settings or get_settings()
+    resolved_session_factory = session_factory or create_session_factory(
+        resolved_settings.database_url
+    )
     app = FastAPI(title="Local Character Voice Agent")
     register_app_state(
         app,
@@ -69,7 +81,8 @@ def create_app(
         asr_client=asr_client,
         tts_client=tts_client,
         voice_clone_client=voice_clone_client,
-        settings=settings,
+        settings=resolved_settings,
+        session_factory=resolved_session_factory,
     )
     register_middleware(app)
     register_routers(app)

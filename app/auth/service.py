@@ -186,6 +186,22 @@ class AuthService:
 
         return user
 
+    def update_support_preference(
+        self,
+        raw_token: str,
+        support_preference: str,
+    ) -> User:
+        if support_preference not in _SUPPORT_PREFERENCES:
+            raise AuthError(_ONBOARDING_ERROR)
+
+        with self._session_factory.begin() as database_session:
+            user = self._active_user(database_session, raw_token, utc_now())
+            if user is None:
+                raise AuthenticationError(_AUTHENTICATION_REQUIRED)
+            user.support_preference = support_preference
+
+        return user
+
     def delete_account(self, raw_token: str, current_password: str) -> None:
         token_hash = hash_session_token(raw_token)
         with self._session_factory() as database_session:
