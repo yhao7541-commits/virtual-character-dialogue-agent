@@ -1,5 +1,14 @@
 # Progress
 
+## 2026-07-19 - Multi-user Product Foundation Complete
+
+- Tasks 0-8 are complete: reproducible bootstrap, product configuration and dependencies, database/migrations, authentication service, authenticated account APIs, account-owned conversation isolation, environment-gated developer routes, the Chinese authenticated product frontend, documentation, and final foundation verification.
+- Task 7 keeps the existing chat and Harness pages available only behind `VITE_DEVELOPER_UI_ENABLED=true`; the default product flow is registration, login, AI disclosure/support-preference onboarding, and the product home.
+- Final verification passed for the implemented foundation: the focused product-foundation suite reported `112 passed` with one existing `StarletteDeprecationWarning`; the full suite reported `404 passed` with the same existing warning; Ruff reported `All checks passed`; and the Vite production build passed.
+- Harness exited `0` at score `0.16666666666666666`, but this is not an all-cases pass: the known failures remain `memory:memory_001`, `rag:rag_001`, `skill_routing:skill_001`, and `skill_routing:skill_002`.
+- A fresh SQLite database upgraded to Alembic current `20260717_0001 (head)`. `git ls-files` returned no sensitive-path matches, and the verification database under `/data/` was ignored.
+- The consumer API still has no `/api/v1/chat`. Existing `/api/chat` remains a local developer route, and Phase 10 companion-experience work remains pending.
+
 ## 2026-07-19 - Account Authentication Service
 
 - Completed Task 3 test-first: password/token tests first failed because `app.auth` did not exist, then passed after the minimal pwdlib Argon2 and opaque SHA-256-hashed session-token utilities.

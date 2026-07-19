@@ -14,11 +14,19 @@ Goal: Complete the original project described by `local_character_voice_agent_im
 | 6. Connect real LLM/RAG/ASR/TTS providers | complete | `python -m pytest tests`, `python -m ruff check app harness tests`, `python -m harness.runners.run_all`, and `npm run build --prefix web` passed |
 | 7. Define commercial companion MVP design and implementation plan | complete | Chinese design and first product-foundation implementation plan passed independent review |
 | 8. Establish safe version control and current baseline | complete | Clean Git baseline and isolated worktree verified: 290 tests, Ruff, deterministic Harness, and frontend build all exit 0 |
-| 9. Implement multi-user product foundation | in_progress | Authentication, persistent user isolation, migrations, and isolation tests pass |
+| 9. Implement multi-user product foundation | complete | Tasks 0-8 complete; focused suite `112 passed` and full suite `404 passed` with the same existing `StarletteDeprecationWarning`; Ruff and Vite build passed; Harness exited `0` at score `0.16666666666666666` with four known failures; fresh SQLite reached `20260717_0001 (head)`; sensitive tracked paths were empty and the `/data/` verification database was ignored |
 | 10. Implement companion experience | pending | Support-mode classification, confirmed event memory, follow-up flow, and regression tests pass |
 | 11. Implement safety and product-facing UX | pending | Adult gate, AI disclosure, risk handling, consumer UI, and safety tests pass |
 | 12. Implement monetization and analytics boundaries | pending | Entitlements, usage/cost events, feedback funnel, and payment-provider interface tests pass |
 | 13. Production-readiness verification and handoff | pending | Full backend/frontend suites, migration checks, smoke test, and deployment checklist pass |
+
+## Phase 9 Final Verification
+
+- Focused product-foundation tests: `112 passed` with one existing `StarletteDeprecationWarning`; full tests: `404 passed` with the same existing warning.
+- Ruff reported `All checks passed`, and the Vite production build passed.
+- Harness exited `0` at score `0.16666666666666666`; the known failures remain `memory:memory_001`, `rag:rag_001`, `skill_routing:skill_001`, and `skill_routing:skill_002`, so this is not an all-cases evaluation pass.
+- A fresh SQLite database reported Alembic current `20260717_0001 (head)`. `git ls-files` returned no sensitive-path matches, and the verification database under `/data/` was ignored.
+- Phase 10 remains pending, and `/api/v1/chat` is not implemented.
 
 ## Decisions
 
