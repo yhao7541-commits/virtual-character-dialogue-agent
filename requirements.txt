@@ -7,3 +7,6 @@ python-multipart
 pyyaml
 httpx
 numpy
+sqlalchemy>=2.0,<3
+alembic>=1.13,<2
+pwdlib[argon2]>=0.2,<1

@@ -12,6 +12,11 @@ from typing import Mapping
 class Settings:
     app_env: str = "local"
     database_url: str = "sqlite:///data/app.db"
+    session_ttl_hours: int = 720
+    registration_enabled: bool = True
+    registration_invite_code: str = ""
+    developer_routes_enabled: bool = True
+    allow_unsafe_developer_routes: bool = False
     llm_provider: str = "mock"
     llm_api_key: str = ""
     llm_base_url: str = ""
@@ -49,6 +54,11 @@ class Settings:
 _ENV_TO_FIELD = {
     "APP_ENV": "app_env",
     "DATABASE_URL": "database_url",
+    "SESSION_TTL_HOURS": "session_ttl_hours",
+    "REGISTRATION_ENABLED": "registration_enabled",
+    "REGISTRATION_INVITE_CODE": "registration_invite_code",
+    "DEVELOPER_ROUTES_ENABLED": "developer_routes_enabled",
+    "ALLOW_UNSAFE_DEVELOPER_ROUTES": "allow_unsafe_developer_routes",
     "LLM_PROVIDER": "llm_provider",
     "LLM_API_KEY": "llm_api_key",
     "LLM_BASE_URL": "llm_base_url",
@@ -84,11 +94,15 @@ _ENV_TO_FIELD = {
 }
 
 _BOOL_FIELDS = {
+    "registration_enabled",
+    "developer_routes_enabled",
+    "allow_unsafe_developer_routes",
     "voice_enabled",
     "memory_enabled",
     "llm_enable_thinking",
     "memory_llm_enable_thinking",
 }
+_POSITIVE_INT_FIELDS = {"session_ttl_hours"}
 _REQUIRED_FIELDS = ("database_url", "llm_provider", "rag_provider", "harness_output_dir")
 
 
@@ -112,6 +126,8 @@ def get_settings(
         value = values[env_name]
         if field_name in _BOOL_FIELDS:
             field_values[field_name] = _parse_bool(value, env_name)
+        elif field_name in _POSITIVE_INT_FIELDS:
+            field_values[field_name] = _parse_positive_int(value, env_name)
         else:
             field_values[field_name] = value
 
@@ -128,6 +144,12 @@ def validate_settings(settings: Settings) -> None:
     ]
     if missing:
         raise ValueError(f"Missing required settings: {', '.join(missing)}")
+    if (
+        settings.app_env.strip().lower() == "production"
+        and settings.developer_routes_enabled
+        and not settings.allow_unsafe_developer_routes
+    ):
+        raise ValueError("developer routes must be disabled in production")
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
@@ -152,3 +174,13 @@ def _parse_bool(value: str, field_name: str) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ValueError(f"{field_name} must be a boolean value")
+
+
+def _parse_positive_int(value: str, field_name: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a positive integer") from exc
+    if parsed <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return parsed

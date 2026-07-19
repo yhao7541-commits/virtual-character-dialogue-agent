@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-07-19 - Commercial Product Configuration
+
+- Completed Task 1 test-first: the four new product configuration tests first failed on the missing fields, environment mapping, and validation, then passed after the minimal implementation.
+- Added SQLAlchemy, Alembic, and pwdlib/Argon2 runtime dependency ranges; synchronized `requirements-dev.lock` to the verified environment's complete 59-line `pip freeze`.
+- A fresh ignored `data/lock-check-venv` installed only from `requirements-dev.lock` and imported Alembic `1.18.5`, pwdlib `0.3.0`, and SQLAlchemy `2.0.51`.
+- Verification passed: targeted configuration tests `7 passed`, full Pytest `296 passed`, Ruff passed, Harness exited `0` at the established deterministic score `0.16666666666666666`, and the frontend production build passed.
+
 ## 2026-07-17 - Companion Commercialization MVP
 
 - User approved proceeding from product-gap analysis to implementation.

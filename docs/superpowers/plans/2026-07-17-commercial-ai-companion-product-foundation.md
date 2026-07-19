@@ -205,7 +205,7 @@ npm ci --prefix web
 - 修改：`.env.example`
 - 新建：`tests/unit/test_product_config.py`
 
-- [ ] **Step 1：先写配置失败测试**
+- [x] **Step 1：先写配置失败测试**
 
 测试必须覆盖：
 
@@ -228,7 +228,7 @@ def test_production_rejects_developer_routes_without_override():
         validate_settings(settings)
 ```
 
-- [ ] **Step 2：运行测试确认按预期失败**
+- [x] **Step 2：运行测试确认按预期失败**
 
 运行：
 
@@ -238,7 +238,7 @@ def test_production_rejects_developer_routes_without_override():
 
 预期：因新配置字段不存在而失败，而不是测试导入错误。
 
-- [ ] **Step 3：增加依赖和最小配置实现**
+- [x] **Step 3：增加依赖和最小配置实现**
 
 `requirements.txt` 增加：
 
@@ -262,7 +262,7 @@ allow_unsafe_developer_routes: bool = False
 
 保留现有 `database_url: str = "sqlite:///data/app.db"` 字段并继续映射 `DATABASE_URL`。试用额度配置留到权益子项目再增加，避免本阶段出现未使用配置。生产环境若启用开发路由且没有显式不安全覆盖，`validate_settings()` 必须抛出 `ValueError`。
 
-- [ ] **Step 4：安装依赖并运行测试**
+- [x] **Step 4：安装依赖并运行测试**
 
 运行：
 
@@ -279,7 +279,7 @@ python -m venv data/lock-check-venv
 
 `requirements.txt` 继续表达直接运行时依赖范围，`requirements-dev.lock` 是本项目当前可复现的完整开发依赖锁；现有 `uv.lock` 不包含项目依赖，不得把它宣称为有效依赖锁。README 中必须明确这一点。
 
-- [ ] **Step 5：提交**
+- [x] **Step 5：提交**
 
 ```powershell
 git add requirements.txt requirements-dev.lock app/core/config.py .env.example tests/unit/test_product_config.py
