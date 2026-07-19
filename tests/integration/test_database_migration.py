@@ -4,7 +4,9 @@ from pathlib import Path
 
 import pytest
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.migration import MigrationContext
 from sqlalchemy import inspect
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
@@ -149,6 +151,26 @@ def test_migrated_database_enforces_one_active_conversation(
         session.commit()
 
     engine.dispose()
+
+
+def test_migrated_schema_matches_model_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = sqlite_url(tmp_path / "schema-consistency.db")
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    command.upgrade(alembic_config(), "head")
+    engine = create_engine_from_url(database_url)
+
+    with engine.connect() as connection:
+        migration_context = MigrationContext.configure(
+            connection,
+            opts={"compare_server_default": True},
+        )
+        differences = compare_metadata(migration_context, Base.metadata)
+
+    engine.dispose()
+    assert differences == []
 
 
 def test_product_schema_compiles_for_postgresql() -> None:

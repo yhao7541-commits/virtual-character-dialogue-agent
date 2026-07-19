@@ -39,6 +39,7 @@ class User(Base):
         DateTime(timezone=True),
         nullable=False,
         default=utc_now,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -64,6 +65,7 @@ class AuthSession(Base):
         DateTime(timezone=True),
         nullable=False,
         default=utc_now,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
 
@@ -105,12 +107,14 @@ class Conversation(Base):
         DateTime(timezone=True),
         nullable=False,
         default=utc_now,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         default=utc_now,
         onupdate=utc_now,
+        server_default=text("CURRENT_TIMESTAMP"),
     )
 
 
@@ -144,4 +148,5 @@ class Message(Base):
         DateTime(timezone=True),
         nullable=False,
         default=utc_now,
+        server_default=text("CURRENT_TIMESTAMP"),
     )

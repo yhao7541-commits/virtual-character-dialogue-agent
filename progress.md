@@ -9,6 +9,12 @@
 - Closed the Task 1 specification-review gap test-first: direct `Settings(session_ttl_hours=0/-1)` validation first failed in two parameter cases, then passed after `validate_settings()` gained the shared positive-TTL guard; targeted new and existing configuration tests passed `9` cases.
 - Isolated Task 1 product-configuration tests from any working-directory `.env` by passing an explicit missing file under `tmp_path`; targeted configuration tests passed `9` cases and full Pytest passed `298` cases.
 
+## 2026-07-19 - Product Database Foundation
+
+- Completed Task 2 test-first with SQLAlchemy models for the four scoped business tables, SQLite foreign-key enforcement, the cross-dialect partial unique active-conversation index, and an explicit Alembic migration.
+- Closed the Task 2 specification-review P1 test-first: Alembic metadata comparison first reported exactly five `modify_default` differences for the migrated `created_at`/`updated_at` columns, then passed after the ORM metadata gained matching `CURRENT_TIMESTAMP` server defaults while retaining Python UTC defaults and the client-side `updated_at` hook.
+- Verification passed: model and migration tests `19 passed`, full Pytest `317 passed` with one existing Starlette/httpx deprecation warning, Ruff passed, Harness exited `0` at the established deterministic score `0.16666666666666666`, and the frontend production build passed.
+
 ## 2026-07-17 - Companion Commercialization MVP
 
 - User approved proceeding from product-gap analysis to implementation.
