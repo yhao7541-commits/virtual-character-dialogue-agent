@@ -19,7 +19,15 @@ from app.db.session import create_engine_from_url
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BUSINESS_TABLES = {"users", "auth_sessions", "conversations", "messages"}
+BUSINESS_TABLES = {
+    "users",
+    "auth_sessions",
+    "conversations",
+    "messages",
+    "chat_requests",
+    "memory_proposals",
+    "companion_memories",
+}
 
 
 def sqlite_url(database_path: Path) -> str:
@@ -42,6 +50,31 @@ def assert_unique_index(
 
     assert indexes[index_name]["unique"] == 1
     assert indexes[index_name]["column_names"] == column_names
+
+
+def assert_index(
+    inspector,
+    table_name: str,
+    index_name: str,
+    column_names: list[str],
+) -> None:
+    indexes = {index["name"]: index for index in inspector.get_indexes(table_name)}
+
+    assert indexes[index_name]["column_names"] == column_names
+
+
+def assert_unique_constraint(
+    inspector,
+    table_name: str,
+    constraint_name: str,
+    column_names: list[str],
+) -> None:
+    constraints = {
+        constraint["name"]: constraint
+        for constraint in inspector.get_unique_constraints(table_name)
+    }
+
+    assert constraints[constraint_name]["column_names"] == column_names
 
 
 def assert_foreign_key(
@@ -83,19 +116,79 @@ def assert_product_foundation_schema(database_url: str) -> None:
         "uq_conversations_active_owner_companion",
         ["user_id", "companion_id"],
     )
+    assert_index(
+        inspector,
+        "messages",
+        "ix_messages_conversation_created_id",
+        ["conversation_id", "created_at", "id"],
+    )
+    assert_index(
+        inspector,
+        "companion_memories",
+        "ix_companion_memories_owner_companion_updated_id",
+        ["user_id", "companion_id", "updated_at", "id"],
+    )
+    assert_unique_constraint(
+        inspector,
+        "chat_requests",
+        "uq_chat_requests_user_request",
+        ["user_id", "request_id"],
+    )
+    assert_unique_constraint(
+        inspector,
+        "companion_memories",
+        "uq_companion_memories_proposal_id",
+        ["proposal_id"],
+    )
     assert_foreign_key(inspector, "auth_sessions", "user_id", "users")
     assert_foreign_key(inspector, "conversations", "user_id", "users")
     assert_foreign_key(inspector, "messages", "conversation_id", "conversations")
+    assert_foreign_key(inspector, "chat_requests", "user_id", "users")
+    assert_foreign_key(
+        inspector,
+        "chat_requests",
+        "conversation_id",
+        "conversations",
+    )
+    assert_foreign_key(inspector, "chat_requests", "user_message_id", "messages")
+    assert_foreign_key(
+        inspector,
+        "chat_requests",
+        "assistant_message_id",
+        "messages",
+    )
+    assert_foreign_key(inspector, "memory_proposals", "user_id", "users")
+    assert_foreign_key(
+        inspector,
+        "memory_proposals",
+        "source_message_id",
+        "messages",
+    )
+    assert_foreign_key(inspector, "companion_memories", "user_id", "users")
+    assert_foreign_key(
+        inspector,
+        "companion_memories",
+        "proposal_id",
+        "memory_proposals",
+    )
 
     check_constraints = {
         constraint["name"]
-        for table_name in ("users", "conversations", "messages")
+        for table_name in BUSINESS_TABLES
         for constraint in inspector.get_check_constraints(table_name)
     }
     assert {
         "ck_users_support_preference",
         "ck_conversations_status",
         "ck_messages_response_source",
+        "ck_chat_requests_support_mode_source",
+        "ck_chat_requests_status",
+        "ck_memory_proposals_kind",
+        "ck_memory_proposals_reason_code",
+        "ck_memory_proposals_sensitivity",
+        "ck_memory_proposals_status",
+        "ck_companion_memories_kind",
+        "ck_companion_memories_follow_up_status",
     } <= check_constraints
     engine.dispose()
 

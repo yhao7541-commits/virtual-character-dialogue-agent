@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import Mapping
 
@@ -17,6 +18,9 @@ class Settings:
     registration_invite_code: str = ""
     developer_routes_enabled: bool = True
     allow_unsafe_developer_routes: bool = False
+    product_timezone: str = "Asia/Shanghai"
+    chat_request_timeout_seconds: int = 300
+    support_mode_confidence_threshold: float = 0.65
     llm_provider: str = "mock"
     llm_api_key: str = ""
     llm_base_url: str = ""
@@ -59,6 +63,9 @@ _ENV_TO_FIELD = {
     "REGISTRATION_INVITE_CODE": "registration_invite_code",
     "DEVELOPER_ROUTES_ENABLED": "developer_routes_enabled",
     "ALLOW_UNSAFE_DEVELOPER_ROUTES": "allow_unsafe_developer_routes",
+    "PRODUCT_TIMEZONE": "product_timezone",
+    "CHAT_REQUEST_TIMEOUT_SECONDS": "chat_request_timeout_seconds",
+    "SUPPORT_MODE_CONFIDENCE_THRESHOLD": "support_mode_confidence_threshold",
     "LLM_PROVIDER": "llm_provider",
     "LLM_API_KEY": "llm_api_key",
     "LLM_BASE_URL": "llm_base_url",
@@ -102,8 +109,15 @@ _BOOL_FIELDS = {
     "llm_enable_thinking",
     "memory_llm_enable_thinking",
 }
-_POSITIVE_INT_FIELDS = {"session_ttl_hours"}
-_REQUIRED_FIELDS = ("database_url", "llm_provider", "rag_provider", "harness_output_dir")
+_POSITIVE_INT_FIELDS = {"session_ttl_hours", "chat_request_timeout_seconds"}
+_UNIT_INTERVAL_FLOAT_FIELDS = {"support_mode_confidence_threshold"}
+_REQUIRED_FIELDS = (
+    "database_url",
+    "product_timezone",
+    "llm_provider",
+    "rag_provider",
+    "harness_output_dir",
+)
 
 
 def get_settings(
@@ -128,6 +142,8 @@ def get_settings(
             field_values[field_name] = _parse_bool(value, env_name)
         elif field_name in _POSITIVE_INT_FIELDS:
             field_values[field_name] = _parse_positive_int(value, env_name)
+        elif field_name in _UNIT_INTERVAL_FLOAT_FIELDS:
+            field_values[field_name] = _parse_unit_interval_float(value, env_name)
         else:
             field_values[field_name] = value
 
@@ -146,6 +162,13 @@ def validate_settings(settings: Settings) -> None:
         raise ValueError(f"Missing required settings: {', '.join(missing)}")
     if settings.session_ttl_hours <= 0:
         raise ValueError("session_ttl_hours must be a positive integer")
+    if settings.chat_request_timeout_seconds <= 0:
+        raise ValueError("chat_request_timeout_seconds must be a positive integer")
+    if not (
+        isfinite(settings.support_mode_confidence_threshold)
+        and 0 <= settings.support_mode_confidence_threshold <= 1
+    ):
+        raise ValueError("support_mode_confidence_threshold must be between 0 and 1")
     if (
         settings.app_env.strip().lower() == "production"
         and settings.developer_routes_enabled
@@ -185,4 +208,14 @@ def _parse_positive_int(value: str, field_name: str) -> int:
         raise ValueError(f"{field_name} must be a positive integer") from exc
     if parsed <= 0:
         raise ValueError(f"{field_name} must be a positive integer")
+    return parsed
+
+
+def _parse_unit_interval_float(value: str, field_name: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be between 0 and 1") from exc
+    if not (isfinite(parsed) and 0 <= parsed <= 1):
+        raise ValueError(f"{field_name} must be between 0 and 1")
     return parsed
