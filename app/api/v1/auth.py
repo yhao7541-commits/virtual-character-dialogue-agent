@@ -50,6 +50,7 @@ router = APIRouter(
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(
     request: RegisterRequest,
+    response: Response,
     service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> AuthResponse:
     if request.adult_confirmed is not True:
@@ -68,12 +69,14 @@ def register(
         )
     except RegistrationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    _prevent_token_caching(response)
     return AuthResponse(access_token=raw_token, user=UserResponse.from_user(user))
 
 
 @router.post("/login", response_model=AuthResponse)
 def login(
     request: LoginRequest,
+    response: Response,
     service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> AuthResponse:
     try:
@@ -84,6 +87,7 @@ def login(
             detail=str(exc),
             headers={"WWW-Authenticate": "Bearer"},
         ) from None
+    _prevent_token_caching(response)
     return AuthResponse(access_token=raw_token, user=UserResponse.from_user(user))
 
 
@@ -94,3 +98,8 @@ def logout(
 ) -> Response:
     service.logout(account.raw_token)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _prevent_token_caching(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"

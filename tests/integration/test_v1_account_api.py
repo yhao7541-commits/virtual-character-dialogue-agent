@@ -170,6 +170,28 @@ def test_failed_account_deletion_returns_400_and_keeps_session_valid(
     assert stored_session.revoked_at is None
 
 
+def test_oversized_deletion_password_is_rejected_without_changing_account(
+    product_client,
+) -> None:
+    client, session_factory = product_client
+    token = register(client)["access_token"]
+
+    response = client.request(
+        "DELETE",
+        "/api/v1/me",
+        headers=bearer(token),
+        json={"current_password": "x" * 129},
+    )
+
+    assert response.status_code == 422
+    assert client.get("/api/v1/me", headers=bearer(token)).status_code == 200
+    with session_factory() as database_session:
+        stored_user = database_session.execute(select(User)).scalar_one()
+        stored_session = database_session.execute(select(AuthSession)).scalar_one()
+    assert stored_user.deleted_at is None
+    assert stored_session.revoked_at is None
+
+
 def test_successful_account_deletion_revokes_all_sessions(product_client) -> None:
     client, session_factory = product_client
     first_token = register(client)["access_token"]

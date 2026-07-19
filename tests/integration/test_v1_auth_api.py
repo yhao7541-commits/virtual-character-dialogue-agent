@@ -68,6 +68,8 @@ def test_register_returns_minimal_user_and_stores_only_hashes(product_client) ->
     payload = response.json()
     assert set(payload) == {"access_token", "token_type", "user"}
     assert payload["token_type"] == "bearer"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
     assert payload["user"] == {
         "id": payload["user"]["id"],
         "email": "user@example.com",
@@ -164,6 +166,8 @@ def test_login_has_minimal_response_and_uniform_401_failure(product_client) -> N
     )
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
     assert response.json()["access_token"] != created["access_token"]
     assert response.json()["user"] == created["user"]
     assert wrong.status_code == missing.status_code == malformed.status_code == 401
@@ -258,3 +262,21 @@ def test_create_app_builds_factory_from_settings_without_creating_tables(
         assert inspect(engine).get_table_names() == []
     finally:
         engine.dispose()
+
+
+def test_registration_openapi_requires_non_nullable_adult_confirmation(
+    product_client,
+) -> None:
+    _, _, app = product_client
+
+    schema = app.openapi()["components"]["schemas"]["RegisterRequest"]
+
+    assert "adult_confirmed" in schema["required"]
+    assert schema["properties"]["adult_confirmed"]["type"] == "boolean"
+    assert "anyOf" not in schema["properties"]["adult_confirmed"]
+    assert schema["properties"]["email"]["minLength"] == 3
+    assert schema["properties"]["email"]["maxLength"] == 254
+    assert schema["properties"]["terms_version"]["minLength"] == 1
+    assert schema["properties"]["terms_version"]["maxLength"] == 64
+    assert schema["properties"]["privacy_version"]["minLength"] == 1
+    assert schema["properties"]["privacy_version"]["maxLength"] == 64

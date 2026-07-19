@@ -15,35 +15,35 @@ class APIModel(BaseModel):
 
 
 class RegisterRequest(APIModel):
-    email: str
+    email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=10, max_length=128)
-    adult_confirmed: StrictBool | None = None
-    terms_version: str
-    privacy_version: str
+    adult_confirmed: StrictBool
+    terms_version: str = Field(min_length=1, max_length=64)
+    privacy_version: str = Field(min_length=1, max_length=64)
     invite_code: str | None = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("email")
     @classmethod
     def validate_email(cls, value: str) -> str:
-        normalized = value.strip().lower()
         if (
-            len(normalized) > 254
-            or normalized.count("@") != 1
-            or any(character.isspace() for character in normalized)
+            value.count("@") != 1
+            or any(character.isspace() for character in value)
         ):
             raise ValueError("Invalid email address")
-        local_part, domain = normalized.split("@", 1)
+        local_part, domain = value.split("@", 1)
         if not local_part or not domain:
             raise ValueError("Invalid email address")
-        return normalized
+        return value
 
-    @field_validator("terms_version", "privacy_version")
+    @field_validator("terms_version", "privacy_version", mode="before")
     @classmethod
-    def validate_policy_version(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized or len(normalized) > 64:
-            raise ValueError("Policy version must be between 1 and 64 characters")
-        return normalized
+    def normalize_policy_version(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
 
 
 class LoginRequest(APIModel):
@@ -61,7 +61,7 @@ class PreferenceRequest(APIModel):
 
 
 class DeleteAccountRequest(APIModel):
-    current_password: str | None = None
+    current_password: str | None = Field(default=None, max_length=128)
 
 
 class UserResponse(APIModel):
