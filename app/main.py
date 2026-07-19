@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.orchestrator import AgentOrchestrator
 from app.characters.character_manager import CharacterManager
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, validate_settings
 from app.db.session import create_session_factory
 
 
@@ -41,7 +41,7 @@ def register_app_state(
     app.state.session_factory = session_factory
 
 
-def register_routers(app: FastAPI) -> None:
+def register_routers(app: FastAPI, *, settings: Settings) -> None:
     from app.api.characters import router as characters_router
     from app.api.chat import router as chat_router
     from app.api.harness import router as harness_router
@@ -52,6 +52,8 @@ def register_routers(app: FastAPI) -> None:
 
     app.include_router(health_router)
     app.include_router(v1_router)
+    if not settings.developer_routes_enabled:
+        return
     app.include_router(chat_router, prefix="/api")
     app.include_router(characters_router, prefix="/api")
     app.include_router(memory_router, prefix="/api")
@@ -70,6 +72,7 @@ def create_app(
     session_factory: sessionmaker[Session] | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
+    validate_settings(resolved_settings)
     resolved_session_factory = session_factory or create_session_factory(
         resolved_settings.database_url
     )
@@ -85,7 +88,7 @@ def create_app(
         session_factory=resolved_session_factory,
     )
     register_middleware(app)
-    register_routers(app)
+    register_routers(app, settings=resolved_settings)
     return app
 
 
