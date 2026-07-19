@@ -241,7 +241,7 @@ git commit -m "feat: paginate product message history"
 - Create: `tests/unit/test_companion_modes.py`
 - Create: `tests/unit/test_companion_prompts.py`
 
-- [ ] **Step 1：写方式选择失败测试**
+- [x] **Step 1：写方式选择失败测试**
 
 测试优先级：
 
@@ -255,7 +255,7 @@ git commit -m "feat: paginate product message history"
 为自动路径新增 `LLMSupportModeClassifier`：使用已配置的记忆/分类 LLM 输出严格 JSON，
 校验 `mode/emotion/confidence/source`，无效输出抛出分类错误并由选择层回退。
 
-- [ ] **Step 2：写提示词失败测试**
+- [x] **Step 2：写提示词失败测试**
 
 构造纯数据 `CompanionTurnContext`，断言：
 
@@ -268,19 +268,19 @@ git commit -m "feat: paginate product message history"
   AI 身份边界和禁止操控性话术进入系统提示词；`neutral` 保持普通对话，
   不把一般话题强行解释为情绪问题。
 
-- [ ] **Step 3：运行并确认失败**
+- [x] **Step 3：运行并确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_companion_modes.py tests/unit/test_companion_prompts.py -q
 ```
 
-- [ ] **Step 4：实现纯函数和窄协议**
+- [x] **Step 4：实现纯函数和窄协议**
 
 `SupportModeClassifier` 只分类，不访问数据库、不做安全判断、不生成回复；
 `LLMSupportModeClassifier` 是正式运行实现，通过注入的分类 LLM 返回严格 JSON。
 `build_companion_messages(context)` 只返回 LangChain 消息，不接受 Session 或 ORM 对象。
 
-- [ ] **Step 5：验证并提交**
+- [x] **Step 5：验证并提交**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_companion_modes.py tests/unit/test_companion_prompts.py -q
