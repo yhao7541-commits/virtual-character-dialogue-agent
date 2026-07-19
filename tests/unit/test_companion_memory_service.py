@@ -99,25 +99,25 @@ def test_llm_extractor_is_strict_normalizes_and_deduplicates() -> None:
     raw = [
         {
             "kind": "preference",
-            "content": "  likes\u3000Ｔｅａ  ",
+            "content": "  like\u3000Ｔｅａ  ",
             "reason_code": "stated_preference",
             "follow_up_at": None,
         },
         {
             "kind": "preference",
-            "content": "likes Tea",
+            "content": "like Tea",
             "reason_code": "stated_preference",
             "follow_up_at": None,
         },
     ]
     extractor = LLMMemoryProposalExtractor(StubLLM(json.dumps(raw)), clock=lambda: NOW)
 
-    result = extractor.extract("I like tea", "I will remember that")
+    result = extractor.extract("I like Tea", "I will remember that")
 
     assert result == [
         MemoryCandidate(
             kind="preference",
-            content="likes Tea",
+            content="like Tea",
             reason_code="stated_preference",
             follow_up_at=None,
         )
@@ -129,7 +129,7 @@ def test_llm_extractor_prompt_and_grounding_exclude_assistant_only_facts() -> No
         [
             {
                 "kind": "preference",
-                "content": "likes tea",
+                "content": "like tea",
                 "reason_code": "stated_preference",
                 "follow_up_at": None,
             },
@@ -139,23 +139,39 @@ def test_llm_extractor_prompt_and_grounding_exclude_assistant_only_facts() -> No
                 "reason_code": "future_event",
                 "follow_up_at": "2026-07-20T00:00:00+00:00",
             },
+            {
+                "kind": "event",
+                "content": "today I was promoted",
+                "reason_code": "future_event",
+                "follow_up_at": "2026-07-20T00:00:00+00:00",
+            },
+            {
+                "kind": "emotion",
+                "content": "今天升职了",
+                "reason_code": "emotion_context",
+                "follow_up_at": None,
+            },
         ]
     )
     llm = StubLLM(raw)
     extractor = LLMMemoryProposalExtractor(llm, clock=lambda: NOW)
 
     result = extractor.extract(
-        "The tea was nice and I like tea",
-        "Since I own a golden retriever, you may like dogs too.",
+        "I like tea. Today felt ordinary. 今天有点难过。",
+        "The assistant owns a golden retriever and today was promoted. 今天升职了。",
     )
 
     system_prompt = str(llm.messages[0].content)
     assert "current user_message" in system_prompt
-    assert "assistant_reply" in system_prompt
-    assert "context only" in system_prompt
+    assert "direct substring" in system_prompt
     assert "must not" in system_prompt
+    assert all(
+        "golden retriever" not in str(message.content)
+        and "今天升职了" not in str(message.content)
+        for message in llm.messages
+    )
     assert result == [
-        MemoryCandidate("preference", "likes tea", "stated_preference", None)
+        MemoryCandidate("preference", "like tea", "stated_preference", None)
     ]
 
 
@@ -269,6 +285,9 @@ def test_sensitivity_policy_allows_normal_companion_context() -> None:
         "搬家时借了邻居的东西",
         "secret is gardening",
         "slept with my cat",
+        "I take walks daily",
+        "I take notes every day",
+        "每天吃巧克力片",
     ]:
         assert not policy.is_sensitive(content)
         assert policy.validate(content) == content
@@ -520,6 +539,59 @@ def test_concurrent_approve_and_reject_have_one_legal_winner(session_factory) ->
         memories = session.scalar(select(func.count()).select_from(CompanionMemory))
     assert stored.status in {"approved", "rejected"}
     assert memories == (1 if stored.status == "approved" else 0)
+    assert all(
+        isinstance(result, (CompanionMemory, MemoryProposal, ProposalResolved))
+        for result in results
+    )
+    assert sum(isinstance(result, ProposalResolved) for result in results) == 1
+
+
+@pytest.mark.parametrize("other_action", ["approve", "reject"])
+def test_concurrent_edit_and_other_terminal_have_one_legal_winner(
+    session_factory,
+    other_action: str,
+) -> None:
+    owner, item = proposal(session_factory)
+    engine, hook = pending_read_barrier(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    future = NOW + timedelta(days=1)
+
+    def capture(action):
+        try:
+            return action()
+        except Exception as exc:
+            return exc
+
+    def edit():
+        return service.edit_and_approve(
+            owner.id,
+            item.id,
+            content="trip tomorrow",
+            follow_up_at=future,
+        )
+    other = (
+        (lambda: service.approve(owner.id, item.id))
+        if other_action == "approve"
+        else (lambda: service.reject(owner.id, item.id))
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [
+                future_result.result()
+                for future_result in (
+                    pool.submit(capture, edit),
+                    pool.submit(capture, other),
+                )
+            ]
+    finally:
+        event.remove(engine, "after_cursor_execute", hook)
+
+    with session_factory() as session:
+        stored = session.get(MemoryProposal, item.id)
+        memories = session.scalar(select(func.count()).select_from(CompanionMemory))
+    other_status = "approved" if other_action == "approve" else "rejected"
+    assert stored.status in {"edited", other_status}
+    assert memories == (0 if stored.status == "rejected" else 1)
     assert all(
         isinstance(result, (CompanionMemory, MemoryProposal, ProposalResolved))
         for result in results

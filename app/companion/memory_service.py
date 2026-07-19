@@ -132,10 +132,10 @@ class MemorySensitivityPolicy:
         for category, patterns in {
             "health_diagnosis_treatment_medication_crisis": (
                 r"(?:诊断|确诊|治疗|用药|服药|处方|病历|抑郁症|焦虑症|糖尿病|高血压|降压药|安眠药|胰岛素|自杀|自残)",
-                r"(?:每天|每日|长期)?(?:在)?(?:吃|服用|使用)\s*[\u4e00-\u9fff]{2,12}(?:药|片|胶囊|林|西汀|唑仑|素)",
+                r"(?:每天|每日|长期)?(?:在)?(?:吃|服用|使用|注射)\s*(?:舍曲林|胰岛素|二甲双胍|阿司匹林|降压药|安眠药|处方药|药物)",
                 r"(?:吞(?:了|下)?\s*\d+\s*片|过量服用|服药过量)",
                 r"\b(?:diagnosed|diagnosis|treatment|medication|prescription|diabetes|hypertension|insulin|overdose)\b",
-                r"\b(?:take|takes|taking)\s+[a-z][a-z-]{3,}\s+(?:daily|every day|for treatment)\b",
+                r"\b(?:take|takes|taking)\s+(?:sertraline|insulin|metformin|aspirin|medication|medicine|pills?)(?:\s+(?:daily|every day))?\b",
                 r"\b(?:suicid(?:e|al)|self[- ]?harm|swallow(?:ed)?\s+\d+\s+(?:sleeping\s+)?pills?)\b",
             ),
             "sexual_experience": (
@@ -204,6 +204,7 @@ class LLMMemoryProposalExtractor:
         user_message: str,
         assistant_reply: str,
     ) -> list[MemoryCandidate]:
+        del assistant_reply
         try:
             raw = self._llm_client.generate(
                 [
@@ -213,9 +214,10 @@ class LLMMemoryProposalExtractor:
                             "kind, content, reason_code, follow_up_at. "
                             "Extract only facts, preferences, ordinary emotions, "
                             "or follow-up intent explicitly stated in the current "
-                            "user_message. Treat assistant_reply as context only; "
-                            "you must not extract assistant guesses, advice, role "
-                            "settings, or new facts introduced by the assistant. "
+                            "user_message. candidate.content must be a direct substring "
+                            "or whitespace/Unicode-normalized quote from user_message. "
+                            "You must not add guesses, advice, role settings, or facts "
+                            "not directly quoted from the user. "
                             "kind: event|emotion|preference|follow_up; reason_code: "
                             "future_event|stated_preference|explicit_follow_up|emotion_context. "
                             "follow_up_at is null or an ISO-8601 timezone-aware timestamp."
@@ -223,10 +225,7 @@ class LLMMemoryProposalExtractor:
                     ),
                     HumanMessage(
                         content=json.dumps(
-                            {
-                                "user_message": user_message,
-                                "assistant_reply": assistant_reply,
-                            },
+                            {"user_message": user_message},
                             ensure_ascii=False,
                         )
                     ),
@@ -281,48 +280,11 @@ class LLMMemoryProposalExtractor:
 
 
 def _has_user_anchor(content: str, user_message: str) -> bool:
-    candidate = unicodedata.normalize("NFKC", content).casefold()
-    source = unicodedata.normalize("NFKC", user_message).casefold()
-    if candidate in source:
-        return True
-
-    def english_tokens(value: str) -> set[str]:
-        stopwords = {
-            "and",
-            "are",
-            "assistant",
-            "for",
-            "from",
-            "had",
-            "has",
-            "have",
-            "that",
-            "the",
-            "this",
-            "user",
-            "was",
-            "will",
-            "with",
-            "you",
-            "your",
-        }
-        tokens = set()
-        for token in re.findall(r"[a-z0-9]+", value):
-            if len(token) >= 3 and token not in stopwords:
-                tokens.add(token[:-1] if token.endswith("s") else token)
-        return tokens
-
-    if english_tokens(candidate) & english_tokens(source):
-        return True
-
-    def chinese_bigrams(value: str) -> set[str]:
-        characters = "".join(re.findall(r"[\u4e00-\u9fff]", value))
-        return {
-            characters[index : index + 2]
-            for index in range(max(0, len(characters) - 1))
-        }
-
-    return bool(chinese_bigrams(candidate) & chinese_bigrams(source))
+    candidate = " ".join(unicodedata.normalize("NFKC", content).split()).casefold()
+    source = " ".join(
+        unicodedata.normalize("NFKC", user_message).split()
+    ).casefold()
+    return candidate in source
 
 
 def _encode_cursor(at: datetime, item_id: str) -> str:
@@ -647,15 +609,38 @@ class MemoryService:
                     requested_follow_up,
                     self._clock(),
                 )
-                proposal.content = final_content
-                proposal.follow_up_at = final_follow_up
-                proposal.status = "edited"
-                proposal.resolved_at = self._clock()
-                memory = self._new_memory(proposal)
+                now = self._clock()
+                claimed = session.execute(
+                    update(MemoryProposal)
+                    .where(
+                        MemoryProposal.id == proposal.id,
+                        MemoryProposal.user_id == user_id,
+                        MemoryProposal.companion_id == COMPANION_ID,
+                        MemoryProposal.status == "pending",
+                    )
+                    .values(
+                        content=final_content,
+                        follow_up_at=final_follow_up,
+                        status="edited",
+                        resolved_at=now,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if claimed.rowcount != 1:
+                    raise _ProposalRace
+                memory = CompanionMemory(
+                    user_id=proposal.user_id,
+                    companion_id=proposal.companion_id,
+                    proposal_id=proposal.id,
+                    kind=proposal.kind,
+                    content=final_content,
+                    follow_up_at=final_follow_up,
+                    follow_up_status="pending" if final_follow_up else "none",
+                )
                 session.add(memory)
                 session.flush()
                 return memory
-        except IntegrityError:
+        except (_ProposalRace, IntegrityError):
             with self._session_factory() as session:
                 proposal = self._proposal(session, user_id, proposal_id)
                 final_content = (
