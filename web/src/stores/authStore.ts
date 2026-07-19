@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { AuthResponse, AuthUser } from "../types";
+import { clearAllPendingTurns } from "./productChatStore";
 
 type AuthState = {
   token: string | null;
@@ -20,6 +21,9 @@ export function getAccessToken(): string | null {
 }
 
 export function setAuth(auth: AuthResponse): void {
+  if (state.user?.id && state.user.id !== auth.user.id) {
+    clearAllPendingTurns();
+  }
   state = {
     token: auth.access_token,
     user: auth.user
@@ -36,6 +40,7 @@ export function setAuthUser(user: AuthUser): void {
 }
 
 export function clearAuth(): void {
+  clearAllPendingTurns();
   state = { token: null, user: null };
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(USER_KEY);

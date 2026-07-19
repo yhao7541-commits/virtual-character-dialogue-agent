@@ -159,3 +159,103 @@ export type OnboardingRequest = {
   support_preference: SupportPreference;
   ai_disclosure_acknowledged: boolean;
 };
+
+export type Conversation = {
+  id: string;
+  companion_id: string;
+  status: "active" | "archived";
+  last_message_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProductMessage = {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant" | string;
+  content: string;
+  support_mode: string | null;
+  risk_level: string | null;
+  response_source: string | null;
+  created_at: string;
+};
+
+export type MessagePage = {
+  items: ProductMessage[];
+  next_cursor: string | null;
+};
+
+export type SupportModeSource =
+  | "request_override"
+  | "explicit_text"
+  | "inferred"
+  | "preference_fallback"
+  | "error_fallback";
+
+export type CompanionChatRequest = {
+  conversation_id: string;
+  request_id: string;
+  message: string;
+  support_mode?: SupportPreference;
+  follow_up_memory_id?: string;
+};
+
+export type MemoryProposal = {
+  id: string;
+  companion_id: string;
+  kind: string;
+  content: string;
+  reason_code: string;
+  follow_up_at: string | null;
+  status: string;
+  created_at: string;
+  resolved_at: string | null;
+};
+
+export type CompanionChatResponse = {
+  request_id: string;
+  conversation_id: string;
+  support_mode: SupportPreference | "neutral";
+  support_mode_source: SupportModeSource;
+  user_message: ProductMessage;
+  assistant_message: ProductMessage;
+  memory_proposals: MemoryProposal[];
+};
+
+export type FollowUpStatus =
+  | "none"
+  | "pending"
+  | "shown"
+  | "completed"
+  | "dismissed"
+  | string;
+
+export type Memory = {
+  id: string;
+  companion_id: string;
+  kind: string;
+  content: string;
+  follow_up_at: string | null;
+  follow_up_status: FollowUpStatus;
+  follow_up_shown_at: string | null;
+  follow_up_resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MemoryProposalPage = {
+  items: MemoryProposal[];
+  next_cursor: string | null;
+};
+
+export type MemoryPage = {
+  items: Memory[];
+  next_cursor: string | null;
+};
+
+export type MemoryProposalPatch = {
+  content?: string;
+  follow_up_at?: string | null;
+};
+
+export type MemoryPatch = MemoryProposalPatch;

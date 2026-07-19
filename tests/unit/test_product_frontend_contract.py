@@ -27,6 +27,9 @@ def test_api_client_adds_bearer_and_clears_authentication_on_401() -> None:
     assert "response.status === 401" in client
     assert "clearAuth()" in client
     assert "response.status === 204" in client
+    assert "class ApiError" in client
+    assert "readonly status" in client
+    assert "readonly detail" in client
 
 
 def test_api_client_translates_fetch_failures_into_a_stable_chinese_error() -> None:
@@ -74,10 +77,74 @@ def test_onboarding_page_discloses_ai_and_has_exactly_three_preferences() -> Non
     assert onboarding_page.count('value: "problem_solve"') == 1
 
 
-def test_product_home_is_an_honest_account_foundation_page() -> None:
+def test_companion_api_uses_fixed_companion_and_required_product_endpoints() -> None:
+    companion_api = source("api/companionApi.ts")
+
+    assert 'COMPANION_ID = "character_001"' in companion_api
+    assert 'COMPANION_NAME = "云翎"' in companion_api
+    assert companion_api.count("apiRequest") >= 12
+    for endpoint in (
+        "/api/v1/conversations/current",
+        "/api/v1/conversations",
+        "/messages",
+        "/api/v1/chat",
+        "/api/v1/memory-proposals",
+        "/approve",
+        "/reject",
+        "/api/v1/memories",
+        "/api/v1/follow-ups/due",
+        "/show",
+        "/dismiss",
+    ):
+        assert endpoint in companion_api
+    assert 'limit: "50"' in companion_api
+    assert "before" in companion_api
+
+
+def test_pending_turn_store_is_session_scoped_and_never_uses_local_storage() -> None:
+    store = source("stores/productChatStore.ts")
+
+    assert "sessionStorage" in store
+    assert "localStorage" not in store
+    assert "accountId" in store
+    assert "conversationId" in store
+    assert "requestId" in store
+    assert "followUpMemoryId" in store
+    assert "createdAt" in store
+    for operation in ("savePendingTurn", "loadPendingTurn", "clearPendingScope", "clearAllPendingTurns"):
+        assert f"function {operation}" in store
+
+
+def test_auth_lifecycle_clears_pending_turns() -> None:
+    auth_store = source("stores/authStore.ts")
+
+    assert 'from "./productChatStore"' in auth_store
+    assert auth_store.count("clearAllPendingTurns()") >= 2
+    assert "state.user?.id" in auth_store
+    assert "state.user.id !== auth.user.id" in auth_store
+
+
+def test_product_home_is_a_fixed_chinese_companion_chat() -> None:
     product_home = source("pages/ProductHomePage.tsx")
 
-    assert "账户基础已就绪，消费端陪伴聊天将在下一阶段接入" in product_home
+    assert "云翎" in product_home
+    assert "AI 陪伴，不是真人" in product_home
+    assert "不是心理咨询或紧急服务" in product_home
+    assert "退出登录" in product_home
+    assert "还没有消息" in product_home
+    assert "加载更早消息" in product_home
+    assert "上次发送结果尚未确认" in product_home
+    assert "使用原请求重试" in product_home
+    assert "记住" in product_home
+    assert "修改后记住" in product_home
+    assert "不记" in product_home
+    assert "继续聊" in product_home
+    assert "先忽略" in product_home
+    assert "datetime-local" in product_home
+    assert "window.prompt" not in product_home
+    assert "账户基础已就绪，消费端陪伴聊天将在下一阶段接入" not in product_home
+    for label in ("听我说说", "安慰我一下", "陪我理一理"):
+        assert label in product_home
     for developer_component in (
         "ChatPage",
         "HarnessPage",
@@ -86,6 +153,44 @@ def test_product_home_is_an_honest_account_foundation_page() -> None:
         "音色克隆",
     ):
         assert developer_component not in product_home
+
+
+def test_product_chat_preserves_request_id_until_outcome_is_known() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    assert "crypto.randomUUID()" in product_home
+    assert "retryPending" in product_home
+    assert "turn.requestId" in product_home
+    assert "request_in_progress" in product_home
+    assert "TERMINAL_REQUEST_CODES" in product_home
+    assert "request_abandoned" in product_home
+    assert "reply_provider_failed" in product_home
+    assert "persistence_failed" in product_home
+    assert "request_id_conflict" in product_home
+    assert "conversation_unavailable" in product_home
+    assert "follow_up_unavailable" in product_home
+    assert "savePendingTurn" in product_home
+    assert "clearPendingScope" in product_home
+
+
+def test_due_follow_up_is_rendered_only_after_show_succeeds() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    show_index = product_home.index("await showFollowUp")
+    render_state_index = product_home.index("setFollowUp", show_index)
+    assert show_index < render_state_index
+    assert "followUp ? (" in product_home
+    assert "followUpMemoryId" in product_home
+    assert "inputRef.current?.focus()" in product_home
+
+
+def test_product_chat_handles_conversation_invalidation_and_memory_sensitivity() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    assert "caught.status === 404" in product_home
+    assert "clearPendingScope" in product_home
+    assert "sensitive_memory_content" in product_home
+    assert "这条内容较敏感" in product_home
 
 
 def test_app_defaults_to_product_and_gates_existing_developer_pages() -> None:

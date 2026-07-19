@@ -20,6 +20,17 @@ const DETAIL_MESSAGES: Record<string, string> = {
   "Account deletion could not be completed.": "账户操作未完成，请检查后重试。"
 };
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly detail: string | null = null
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 export async function apiRequest<T>(
   path: string,
   init: RequestInit = {}
@@ -41,14 +52,15 @@ export async function apiRequest<T>(
       headers
     });
   } catch {
-    throw new Error(NETWORK_ERROR_MESSAGE);
+    throw new ApiError(NETWORK_ERROR_MESSAGE, 0);
   }
 
   if (response.status === 401) {
     clearAuth();
   }
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response));
+    const error = await readError(response);
+    throw new ApiError(error.message, response.status, error.detail);
   }
   if (response.status === 204) {
     return undefined as T;
@@ -57,20 +69,25 @@ export async function apiRequest<T>(
   return response.json() as Promise<T>;
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
+async function readError(
+  response: Response
+): Promise<{ message: string; detail: string | null }> {
   try {
     const data = (await response.json()) as { detail?: unknown };
     if (typeof data.detail === "string" && data.detail.trim()) {
       const detail = data.detail.trim();
-      return DETAIL_MESSAGES[detail] ?? (
-        containsChinese(detail) ? detail : fallbackMessage(response.status)
-      );
+      return {
+        message:
+          DETAIL_MESSAGES[detail] ??
+          (containsChinese(detail) ? detail : fallbackMessage(response.status)),
+        detail
+      };
     }
   } catch {
     // Use the stable, user-facing fallback below.
   }
 
-  return fallbackMessage(response.status);
+  return { message: fallbackMessage(response.status), detail: null };
 }
 
 function fallbackMessage(status: number): string {
