@@ -304,11 +304,10 @@ def test_concurrent_show_and_dismiss_converge_without_database_error(
     finally:
         event.remove(engine, "before_cursor_execute", hook)
 
-    assert all(
-        isinstance(result, (CompanionMemory, FollowUpResolved))
-        for result in results
-    )
-    assert any(isinstance(result, CompanionMemory) for result in results)
+    show_result, dismiss_result = results
+    assert isinstance(show_result, (CompanionMemory, FollowUpResolved))
+    assert isinstance(dismiss_result, CompanionMemory)
+    assert dismiss_result.follow_up_status == "dismissed"
     with session_factory() as session:
         stored = session.get(CompanionMemory, memory.id)
-        assert stored.follow_up_status in {"shown", "dismissed"}
+        assert stored.follow_up_status == "dismissed"
