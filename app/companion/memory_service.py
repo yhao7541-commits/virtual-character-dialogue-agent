@@ -147,6 +147,7 @@ class MemorySensitivityPolicy:
             ),
             "bank_payment_debt_detailed_finance": (
                 r"(?:银行卡|信用卡|卡号|支付宝账号|支付账户|bank account|credit card)",
+                r"(?:欠债|债务|贷款|\bin debt\b|\boutstanding loan\b)",
                 r"(?:账户余额|余额|基金持仓|股票持仓|工资|薪资|月薪|年薪|净资产|详细资产|收入|存款|欠债|债务|贷款|account balance|fund holdings|stock holdings|salary|net worth).{0,24}(?:[$¥￥]?\s*\d[\d,.]*\s*(?:元|万元|万|美元|dollars?)?)",
                 r"\b(?:\d[ -]?){13,19}\b",
             ),

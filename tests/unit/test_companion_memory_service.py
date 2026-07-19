@@ -225,6 +225,8 @@ def test_sensitivity_policy_allows_normal_companion_context() -> None:
         "这周要复习英语考试",
         "我希望你先听我说，不要急着建议",
         "周末参加了二十公里徒步",
+        "昨天向朋友借了本书",
+        "搬家时借了邻居的东西",
     ]:
         assert not policy.is_sensitive(content)
         assert policy.validate(content) == content
@@ -251,6 +253,10 @@ def test_sensitivity_policy_allows_normal_companion_context() -> None:
         ("finance", "基金持仓 50万元"),
         ("finance", "My account balance is $25,000"),
         ("finance", "I owe $10,000 on my credit card"),
+        ("finance", "我最近欠债了"),
+        ("finance", "我背着一笔贷款"),
+        ("finance", "I am in debt"),
+        ("finance", "I have an outstanding loan"),
     ],
 )
 def test_sensitivity_policy_blocks_category_variants(
