@@ -429,7 +429,7 @@ git commit -m "feat: add product database foundation"
 - 新建：`tests/unit/test_auth_tokens.py`
 - 新建：`tests/unit/test_auth_service.py`
 
-- [ ] **Step 1：写密码和令牌失败测试**
+- [x] **Step 1：写密码和令牌失败测试**
 
 覆盖：
 
@@ -448,7 +448,7 @@ def test_raw_session_token_is_never_equal_to_stored_hash():
     assert stored == hashlib.sha256(raw.encode()).hexdigest()
 ```
 
-- [ ] **Step 2：运行并确认失败**
+- [x] **Step 2：运行并确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_passwords.py tests/unit/test_auth_tokens.py -v
@@ -456,7 +456,7 @@ def test_raw_session_token_is_never_equal_to_stored_hash():
 
 预期：认证模块不存在。
 
-- [ ] **Step 3：实现最小密码和令牌函数**
+- [x] **Step 3：实现最小密码和令牌函数**
 
 仅实现：
 
@@ -467,13 +467,13 @@ generate_session_token() -> str
 hash_session_token(raw_token: str) -> str
 ```
 
-- [ ] **Step 4：验证工具函数**
+- [x] **Step 4：验证工具函数**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_passwords.py tests/unit/test_auth_tokens.py -v
 ```
 
-- [ ] **Step 5：写认证服务失败测试**
+- [x] **Step 5：写认证服务失败测试**
 
 覆盖：
 
@@ -489,13 +489,13 @@ hash_session_token(raw_token: str) -> str
 - 删除账户必须再次验证当前密码；密码错误时不删除；
 - 密码正确时软删除账户并撤销全部会话。
 
-- [ ] **Step 6：运行认证服务测试确认失败**
+- [x] **Step 6：运行认证服务测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_auth_service.py -v
 ```
 
-- [ ] **Step 7：实现最小认证服务**
+- [x] **Step 7：实现最小认证服务**
 
 公开接口：
 
@@ -511,14 +511,14 @@ class AuthService:
 
 注册和登录错误统一使用公开错误，不返回内部 SQL 或密码校验细节。
 
-- [ ] **Step 8：运行测试和 Ruff**
+- [x] **Step 8：运行测试和 Ruff**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_auth_service.py tests/unit/test_passwords.py tests/unit/test_auth_tokens.py -v
 .\.venv\Scripts\python.exe -m ruff check app/auth tests/unit/test_auth_service.py tests/unit/test_passwords.py tests/unit/test_auth_tokens.py
 ```
 
-- [ ] **Step 9：提交**
+- [x] **Step 9：提交**
 
 ```powershell
 git add app/auth tests/unit/test_passwords.py tests/unit/test_auth_tokens.py tests/unit/test_auth_service.py

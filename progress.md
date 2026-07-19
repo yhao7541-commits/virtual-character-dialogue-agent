@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-07-19 - Account Authentication Service
+
+- Completed Task 3 test-first: password/token tests first failed because `app.auth` did not exist, then passed after the minimal pwdlib Argon2 and opaque SHA-256-hashed session-token utilities.
+- Authentication-service tests first failed because `app.auth.service` did not exist, then passed after the minimal short-transaction service implemented registration gates, normalized duplicate protection, login/session lifecycle, onboarding, and current-password account deletion.
+- Security review found a login timing-enumeration path. A regression test first observed only one password verification across active, missing, and deleted account failures; all three now perform one Argon2 verification by using a fixed dummy hash for non-active accounts.
+- Registration persists adult/terms/privacy consent, an Argon2 password hash, and only the session-token SHA-256 hash. This task adds no entitlement, API, schema, or migration work.
+- Verification passed: targeted authentication tests `14 passed`, full Pytest `333 passed` with one existing Starlette/httpx deprecation warning, Ruff passed, Harness exited `0` at the established deterministic score `0.16666666666666666`, and the frontend production build passed.
+
 ## 2026-07-19 - Commercial Product Configuration
 
 - Completed Task 1 test-first: the four new product configuration tests first failed on the missing fields, environment mapping, and validation, then passed after the minimal implementation.
