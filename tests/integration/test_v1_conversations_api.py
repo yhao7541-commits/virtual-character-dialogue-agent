@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -7,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.db.base import Base
+from app.db.base import Base, utc_now
 from app.db.models import Conversation, Message
 from app.db.session import create_session_factory
 from app.main import create_app
@@ -56,6 +59,11 @@ def register(client: TestClient, email: str) -> tuple[str, str]:
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def encode_cursor(payload: object) -> str:
+    encoded = json.dumps(payload, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
 
 
 def create_conversation(
@@ -154,8 +162,9 @@ def test_accounts_cannot_read_each_others_current_or_messages(product_client) ->
     assert foreign_messages.json() == unknown_messages.json()
     assert "private content" not in foreign_messages.text
     assert owner_messages.status_code == 200
-    assert len(owner_messages.json()) == 1
-    message = owner_messages.json()[0]
+    assert owner_messages.json()["next_cursor"] is None
+    assert len(owner_messages.json()["items"]) == 1
+    message = owner_messages.json()["items"][0]
     assert set(message) == {
         "id",
         "conversation_id",
@@ -192,8 +201,115 @@ def test_owned_empty_messages_and_unknown_conversation(product_client) -> None:
     )
 
     assert empty.status_code == 200
-    assert empty.json() == []
+    assert empty.json() == {"items": [], "next_cursor": None}
     assert unknown.status_code == 404
+
+
+def test_messages_default_to_latest_fifty_and_page_to_older_items(
+    product_client,
+) -> None:
+    client, session_factory = product_client
+    token, _ = register(client, "owner@example.com")
+    conversation_id = create_conversation(client, token).json()["id"]
+    created_at = utc_now()
+    expected_ids = [
+        f"00000000-0000-0000-0000-{index:012d}" for index in range(1, 54)
+    ]
+    with session_factory.begin() as database_session:
+        database_session.add_all(
+            [
+                Message(
+                    id=message_id,
+                    conversation_id=conversation_id,
+                    role="user",
+                    content=message_id,
+                    created_at=created_at + timedelta(seconds=index // 3),
+                )
+                for index, message_id in enumerate(expected_ids)
+            ]
+        )
+
+    default_page = client.get(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=bearer(token),
+    )
+    first_page = client.get(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=bearer(token),
+        params={"limit": 50},
+    )
+    second_page = client.get(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=bearer(token),
+        params={
+            "limit": 50,
+            "before": first_page.json()["next_cursor"],
+        },
+    )
+
+    assert default_page.status_code == first_page.status_code == 200
+    assert default_page.json() == first_page.json()
+    first_payload = first_page.json()
+    second_payload = second_page.json()
+    first_ids = [item["id"] for item in first_payload["items"]]
+    second_ids = [item["id"] for item in second_payload["items"]]
+    assert first_ids == expected_ids[3:]
+    assert second_ids == expected_ids[:3]
+    assert first_payload["next_cursor"]
+    assert second_payload["next_cursor"] is None
+    assert len(first_ids) == 50
+    assert len(set(first_ids + second_ids)) == 53
+    assert second_ids + first_ids == expected_ids
+
+
+@pytest.mark.parametrize("limit", [0, 101])
+def test_messages_reject_limit_outside_one_to_one_hundred(
+    product_client,
+    limit: int,
+) -> None:
+    client, _ = product_client
+    token, _ = register(client, f"limit-{limit}@example.com")
+    conversation_id = create_conversation(client, token).json()["id"]
+
+    response = client.get(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=bearer(token),
+        params={"limit": limit},
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "not-base64!",
+        encode_cursor([]),
+        encode_cursor(
+            {
+                "v": 1,
+                "created_at": "2026-07-19T10:00:00",
+                "id": "message-id",
+            }
+        ),
+    ],
+)
+def test_messages_reject_invalid_cursor_with_stable_detail(
+    product_client,
+    cursor: str,
+) -> None:
+    client, _ = product_client
+    token, _ = register(client, "cursor@example.com")
+    conversation_id = create_conversation(client, token).json()["id"]
+
+    response = client.get(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=bearer(token),
+        params={"before": cursor},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "invalid_cursor"}
 
 
 def test_create_rejects_forged_owner_and_invalid_companion_ids(product_client) -> None:

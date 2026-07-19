@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import json
 from datetime import timedelta
 from pathlib import Path
 
@@ -9,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.conversations.service import (
+    ConversationError,
     ConversationNotFound,
     ConversationService,
     ConversationUnavailable,
@@ -166,9 +169,122 @@ def test_list_messages_allows_owned_empty_and_returns_stable_order(
             ]
         )
 
-    assert service.list_messages(owner.id, empty.id) == []
-    messages = service.list_messages(owner.id, populated.id)
-    assert [message.content for message in messages] == ["first", "second", "later"]
+    empty_page = service.list_messages(owner.id, empty.id)
+    assert empty_page.items == []
+    assert empty_page.next_cursor is None
+
+    page = service.list_messages(owner.id, populated.id)
+    assert [message.content for message in page.items] == [
+        "first",
+        "second",
+        "later",
+    ]
+    assert page.next_cursor is None
+
+
+def test_list_messages_pages_backwards_without_duplicates_or_omissions(
+    session_factory: sessionmaker[Session],
+) -> None:
+    owner = make_user(session_factory, "owner@example.com")
+    service = ConversationService(session_factory)
+    conversation = service.create(owner.id, "companion-a")
+    created_at = utc_now()
+    expected_ids = [
+        f"00000000-0000-0000-0000-{index:012d}" for index in range(1, 7)
+    ]
+    with session_factory.begin() as database_session:
+        database_session.add_all(
+            [
+                Message(
+                    id=message_id,
+                    conversation_id=conversation.id,
+                    role="user",
+                    content=message_id,
+                    created_at=created_at,
+                )
+                for message_id in expected_ids
+            ]
+        )
+
+    newest = service.list_messages(owner.id, conversation.id, limit=2)
+    middle = service.list_messages(
+        owner.id,
+        conversation.id,
+        limit=2,
+        before=newest.next_cursor,
+    )
+    oldest = service.list_messages(
+        owner.id,
+        conversation.id,
+        limit=2,
+        before=middle.next_cursor,
+    )
+
+    assert [message.id for message in newest.items] == expected_ids[4:]
+    assert [message.id for message in middle.items] == expected_ids[2:4]
+    assert [message.id for message in oldest.items] == expected_ids[:2]
+    assert newest.next_cursor is not None
+    assert middle.next_cursor is not None
+    assert oldest.next_cursor is None
+    combined = oldest.items + middle.items + newest.items
+    assert [message.id for message in combined] == expected_ids
+
+
+def encode_cursor(payload: object) -> str:
+    encoded = json.dumps(payload, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(encoded).decode().rstrip("=")
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "not-base64!",
+        (
+            "eyJ2IjoxLCJjcmVhdGVkX2F0IjoiMjAyNi0wNy0xOVQxMDowMDowMCswMDowMCIs"
+            "ImlkIjoi4KC+In0"
+        ),
+        encode_cursor([]),
+        encode_cursor(
+            {
+                "v": 2,
+                "created_at": "2026-07-19T10:00:00+00:00",
+                "id": "message-id",
+            }
+        ),
+        encode_cursor(
+            {
+                "v": 1,
+                "created_at": "2026-07-19T10:00:00",
+                "id": "message-id",
+            }
+        ),
+        encode_cursor(
+            {
+                "v": 1,
+                "created_at": "2026-07-19T10:00:00+00:00",
+                "id": "",
+            }
+        ),
+        encode_cursor(
+            {
+                "v": 1,
+                "created_at": "2026-07-19T10:00:00+00:00",
+                "id": "message-id",
+                "extra": True,
+            }
+        ),
+    ],
+)
+def test_list_messages_rejects_malformed_or_structurally_invalid_cursor(
+    session_factory: sessionmaker[Session],
+    cursor: str,
+) -> None:
+    owner = make_user(session_factory, "owner@example.com")
+    service = ConversationService(session_factory)
+    conversation = service.create(owner.id, "companion-a")
+
+    with pytest.raises(ConversationError, match="invalid_cursor"):
+        service.list_messages(owner.id, conversation.id, before=cursor)
 
 
 def test_create_for_missing_user_uses_stable_public_error(

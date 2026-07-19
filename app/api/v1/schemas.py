@@ -141,3 +141,8 @@ class MessageResponse(APIModel):
             response_source=message.response_source,
             created_at=message.created_at,
         )
+
+
+class MessagePageResponse(APIModel):
+    items: list[MessageResponse]
+    next_cursor: str | None

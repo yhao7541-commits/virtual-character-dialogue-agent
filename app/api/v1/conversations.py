@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from app.api.v1.schemas import (
     ConversationResponse,
     CreateConversationRequest,
+    MessagePageResponse,
     MessageResponse,
 )
 from app.auth.dependencies import AuthenticatedAccount, require_account
@@ -14,6 +15,7 @@ from app.conversations.service import (
     ConversationNotFound,
     ConversationService,
     ConversationUnavailable,
+    InvalidCursor,
 )
 
 
@@ -71,17 +73,32 @@ def create_conversation(
     return ConversationResponse.from_conversation(conversation)
 
 
-@router.get("/{conversation_id}/messages", response_model=list[MessageResponse])
+@router.get("/{conversation_id}/messages", response_model=MessagePageResponse)
 def list_messages(
     conversation_id: str,
     account: Annotated[AuthenticatedAccount, Depends(require_account)],
     service: Annotated[ConversationService, Depends(get_conversation_service)],
-) -> list[MessageResponse]:
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    before: Annotated[str | None, Query()] = None,
+) -> MessagePageResponse:
     try:
-        messages = service.list_messages(account.user.id, conversation_id)
+        page = service.list_messages(
+            account.user.id,
+            conversation_id,
+            limit=limit,
+            before=before,
+        )
     except ConversationNotFound as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from None
-    return [MessageResponse.from_message(message) for message in messages]
+    except InvalidCursor:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid_cursor",
+        ) from None
+    return MessagePageResponse(
+        items=[MessageResponse.from_message(message) for message in page.items],
+        next_cursor=page.next_cursor,
+    )

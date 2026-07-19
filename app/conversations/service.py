@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from sqlalchemy import select, update
+import base64
+import binascii
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -10,6 +16,9 @@ from app.db.models import Conversation, Message, User
 
 _NOT_FOUND = "Conversation not found."
 _UNAVAILABLE = "Conversation could not be created."
+_INVALID_CURSOR = "invalid_cursor"
+_CURSOR_FIELDS = {"v", "created_at", "id"}
+_CURSOR_VERSION = 1
 
 
 class ConversationError(Exception):
@@ -22,6 +31,70 @@ class ConversationNotFound(ConversationError):
 
 class ConversationUnavailable(ConversationError):
     """A conversation could not be created."""
+
+
+class InvalidCursor(ConversationError):
+    """A message-page cursor is invalid."""
+
+
+@dataclass(frozen=True)
+class MessagePage:
+    items: list[Message]
+    next_cursor: str | None
+
+
+def _encode_cursor(message: Message) -> str:
+    created_at = message.created_at
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    payload = json.dumps(
+        {
+            "v": _CURSOR_VERSION,
+            "created_at": created_at.astimezone(UTC).isoformat(),
+            "id": message.id,
+        },
+        separators=(",", ":"),
+    ).encode()
+    return base64.urlsafe_b64encode(payload).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        padding = "=" * (-len(cursor) % 4)
+        decoded = base64.b64decode(
+            cursor + padding,
+            altchars=b"-_",
+            validate=True,
+        )
+        if base64.urlsafe_b64encode(decoded).decode().rstrip("=") != cursor:
+            raise ValueError
+        payload = json.loads(decoded)
+        if not isinstance(payload, dict) or set(payload) != _CURSOR_FIELDS:
+            raise ValueError
+        if type(payload["v"]) is not int or payload["v"] != _CURSOR_VERSION:
+            raise ValueError
+        created_at_value = payload["created_at"]
+        message_id = payload["id"]
+        if not isinstance(created_at_value, str):
+            raise ValueError
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise ValueError
+        created_at = datetime.fromisoformat(created_at_value)
+        if (
+            created_at.tzinfo is None
+            or created_at.utcoffset() is None
+            or created_at.utcoffset() != timedelta(0)
+        ):
+            raise ValueError
+    except (
+        binascii.Error,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+        TypeError,
+        ValueError,
+    ):
+        raise InvalidCursor(_INVALID_CURSOR) from None
+    return created_at.astimezone(UTC), message_id
 
 
 class ConversationService:
@@ -74,7 +147,14 @@ class ConversationService:
 
         return conversation
 
-    def list_messages(self, user_id: str, conversation_id: str) -> list[Message]:
+    def list_messages(
+        self,
+        user_id: str,
+        conversation_id: str,
+        *,
+        limit: int = 50,
+        before: str | None = None,
+    ) -> MessagePage:
         with self._session_factory() as database_session:
             owned_conversation = database_session.execute(
                 select(Conversation.id).where(
@@ -85,17 +165,30 @@ class ConversationService:
             if owned_conversation is None:
                 raise ConversationNotFound(_NOT_FOUND)
 
-            return list(
+            statement = select(Message).where(
+                Message.conversation_id == conversation_id
+            )
+            if before is not None:
+                before_created_at, before_id = _decode_cursor(before)
+                statement = statement.where(
+                    or_(
+                        Message.created_at < before_created_at,
+                        and_(
+                            Message.created_at == before_created_at,
+                            Message.id < before_id,
+                        ),
+                    )
+                )
+            messages = list(
                 database_session.scalars(
-                    select(Message)
-                    .join(
-                        Conversation,
-                        Message.conversation_id == Conversation.id,
-                    )
-                    .where(
-                        Conversation.id == conversation_id,
-                        Conversation.user_id == user_id,
-                    )
-                    .order_by(Message.created_at, Message.id)
+                    statement.order_by(
+                        Message.created_at.desc(),
+                        Message.id.desc(),
+                    ).limit(limit + 1)
                 ).all()
             )
+            has_more = len(messages) > limit
+            items = messages[:limit]
+            next_cursor = _encode_cursor(items[-1]) if has_more else None
+            items.reverse()
+            return MessagePage(items=items, next_cursor=next_cursor)
