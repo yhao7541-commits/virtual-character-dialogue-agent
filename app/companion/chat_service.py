@@ -71,6 +71,10 @@ class OnboardingRequired(ChatError):
     pass
 
 
+class FollowUpNotFound(ChatError):
+    pass
+
+
 class FollowUpUnavailable(ChatError):
     pass
 
@@ -354,19 +358,21 @@ class ChatService:
                     .limit(16)
                 )
             )
+            memory_statement = select(CompanionMemory).where(
+                CompanionMemory.user_id == user_id,
+                CompanionMemory.companion_id == COMPANION_ID,
+                CompanionMemory.deleted_at.is_(None),
+            )
+            if follow_up_memory_id is not None:
+                memory_statement = memory_statement.where(
+                    CompanionMemory.id != follow_up_memory_id
+                )
             memory_rows = list(
                 session.scalars(
-                    select(CompanionMemory)
-                    .where(
-                        CompanionMemory.user_id == user_id,
-                        CompanionMemory.companion_id == COMPANION_ID,
-                        CompanionMemory.deleted_at.is_(None),
-                    )
-                    .order_by(
+                    memory_statement.order_by(
                         CompanionMemory.updated_at.desc(),
                         CompanionMemory.id.desc(),
-                    )
-                    .limit(8)
+                    ).limit(8)
                 )
             )
             follow_up = (
@@ -398,7 +404,6 @@ class ChatService:
                 updated_at=item.updated_at,
             )
             for item in reversed(memory_rows)
-            if item.id != follow_up_memory_id
         ]
         due = (
             DueFollowUp(
@@ -609,12 +614,15 @@ class ChatService:
                 CompanionMemory.user_id == user_id,
                 CompanionMemory.companion_id == COMPANION_ID,
                 CompanionMemory.deleted_at.is_(None),
-                CompanionMemory.follow_up_at.is_not(None),
-                CompanionMemory.follow_up_at <= now,
-                CompanionMemory.follow_up_status.in_(("pending", "shown")),
             )
         ).scalar_one_or_none()
         if memory is None:
+            raise FollowUpNotFound("follow_up_not_found")
+        if (
+            memory.follow_up_at is None
+            or memory.follow_up_at > now
+            or memory.follow_up_status not in {"pending", "shown"}
+        ):
             raise FollowUpUnavailable("follow_up_unavailable")
         return memory
 
@@ -623,14 +631,41 @@ class ChatService:
         session: Session,
         request: ChatRequest,
     ) -> ChatResult:
-        user_message = session.get(Message, request.user_message_id)
-        assistant_message = session.get(Message, request.assistant_message_id)
-        if user_message is None or assistant_message is None:
+        conversation_exists = session.execute(
+            select(Conversation.id).where(
+                Conversation.id == request.conversation_id,
+                Conversation.user_id == request.user_id,
+                Conversation.companion_id == COMPANION_ID,
+            )
+        ).scalar_one_or_none()
+        user_message = session.execute(
+            select(Message).where(
+                Message.id == request.user_message_id,
+                Message.conversation_id == request.conversation_id,
+                Message.role == "user",
+            )
+        ).scalar_one_or_none()
+        assistant_message = session.execute(
+            select(Message).where(
+                Message.id == request.assistant_message_id,
+                Message.conversation_id == request.conversation_id,
+                Message.role == "assistant",
+            )
+        ).scalar_one_or_none()
+        if (
+            conversation_exists is None
+            or user_message is None
+            or assistant_message is None
+        ):
             raise ChatRequestFailed("persistence_failed")
         proposals = list(
             session.scalars(
                 select(MemoryProposal)
-                .where(MemoryProposal.source_message_id == user_message.id)
+                .where(
+                    MemoryProposal.source_message_id == user_message.id,
+                    MemoryProposal.user_id == request.user_id,
+                    MemoryProposal.companion_id == COMPANION_ID,
+                )
                 .order_by(MemoryProposal.created_at.asc(), MemoryProposal.id.asc())
             )
         )

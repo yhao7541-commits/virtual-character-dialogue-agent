@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from app.companion.constants import load_companion_persona
 from app.companion.modes import SupportModeClassification
 from app.core.config import Settings
 from app.db.base import Base
+from app.db.models import CompanionMemory, MemoryProposal, Message
 from app.db.session import create_session_factory
 from app.main import create_app
 
@@ -53,7 +55,7 @@ def product_client(tmp_path: Path):
         session_factory=factory,
     )
     with TestClient(app) as client:
-        yield client, generator
+        yield client, generator, factory
     engine.dispose()
 
 
@@ -88,7 +90,7 @@ def register_and_onboard(client: TestClient, email: str):
 
 
 def test_chat_api_replays_committed_response_without_regeneration(product_client) -> None:
-    client, generator = product_client
+    client, generator, _ = product_client
     headers, conversation_id = register_and_onboard(client, "owner@example.com")
     payload = {
         "conversation_id": conversation_id,
@@ -116,7 +118,7 @@ def test_chat_api_replays_committed_response_without_regeneration(product_client
 
 
 def test_chat_api_validates_schema_auth_and_owner_without_leaking(product_client) -> None:
-    client, _ = product_client
+    client, _, _ = product_client
     owner_headers, conversation_id = register_and_onboard(
         client, "owner2@example.com"
     )
@@ -148,3 +150,97 @@ def test_chat_api_validates_schema_auth_and_owner_without_leaking(product_client
     assert foreign.status_code == unknown.status_code == 404
     assert foreign.json() == unknown.json() == {"detail": "conversation_not_found"}
     assert extra.status_code == blank.status_code == 422
+
+
+def test_chat_api_distinguishes_missing_and_unavailable_follow_up(
+    product_client,
+) -> None:
+    client, generator, factory = product_client
+    headers, conversation_id = register_and_onboard(client, "followup@example.com")
+    user_id = client.get("/api/v1/me", headers=headers).json()["id"]
+    now = datetime.now(UTC)
+    with factory.begin() as session:
+        source = Message(
+            conversation_id=conversation_id,
+            role="user",
+            content="future event",
+        )
+        session.add(source)
+        session.flush()
+        proposal = MemoryProposal(
+            user_id=user_id,
+            companion_id="character_001",
+            source_message_id=source.id,
+            kind="follow_up",
+            content="future event",
+            reason_code="explicit_follow_up",
+            follow_up_at=now + timedelta(hours=1),
+            status="approved",
+        )
+        session.add(proposal)
+        session.flush()
+        memory = CompanionMemory(
+            user_id=user_id,
+            companion_id="character_001",
+            proposal_id=proposal.id,
+            kind="follow_up",
+            content=proposal.content,
+            follow_up_at=proposal.follow_up_at,
+            follow_up_status="pending",
+        )
+        session.add(memory)
+        session.flush()
+        memory_id = memory.id
+
+    base = {
+        "conversation_id": conversation_id,
+        "message": "hello",
+    }
+    missing = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={
+            **base,
+            "request_id": str(uuid4()),
+            "follow_up_memory_id": str(uuid4()),
+        },
+    )
+    future = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={
+            **base,
+            "request_id": str(uuid4()),
+            "follow_up_memory_id": memory_id,
+        },
+    )
+    with factory.begin() as session:
+        session.get(CompanionMemory, memory_id).follow_up_status = "completed"
+    completed = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={
+            **base,
+            "request_id": str(uuid4()),
+            "follow_up_memory_id": memory_id,
+        },
+    )
+    with factory.begin() as session:
+        stored = session.get(CompanionMemory, memory_id)
+        stored.follow_up_status = "pending"
+        stored.deleted_at = now
+    deleted = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={
+            **base,
+            "request_id": str(uuid4()),
+            "follow_up_memory_id": memory_id,
+        },
+    )
+
+    assert missing.status_code == deleted.status_code == 404
+    assert missing.json() == deleted.json() == {"detail": "follow_up_not_found"}
+    assert future.status_code == completed.status_code == 409
+    assert future.json() == completed.json() == {"detail": "follow_up_unavailable"}
+    assert generator.calls == 0

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage
@@ -19,6 +20,7 @@ from app.companion.chat_service import (
     ChatService,
     ConversationNotFound,
     ConversationUnavailable,
+    FollowUpNotFound,
     FollowUpUnavailable,
     OnboardingRequired,
 )
@@ -171,6 +173,59 @@ def test_success_is_atomic_and_replay_does_not_regenerate(session_factory) -> No
         assert request.status == "succeeded"
 
 
+def test_success_replay_rejects_cross_conversation_message_link(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(session_factory)
+    run_chat(instance, user, conversation)
+    with session_factory.begin() as session:
+        other = Conversation(
+            user_id=user.id,
+            companion_id="other-character",
+        )
+        session.add(other)
+        session.flush()
+        foreign_message = Message(
+            conversation_id=other.id,
+            role="user",
+            content="foreign conversation",
+        )
+        session.add(foreign_message)
+        session.flush()
+        request = session.scalar(select(ChatRequest))
+        request.user_message_id = foreign_message.id
+
+    with pytest.raises(ChatRequestFailed, match="persistence_failed"):
+        run_chat(instance, user, conversation)
+
+    assert len(generator.calls) == 1
+
+
+def test_success_replay_excludes_cross_owner_proposal(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(session_factory)
+    first = run_chat(instance, user, conversation)
+    stranger, _ = seed(session_factory, email="proposal-stranger@example.com")
+    with session_factory.begin() as session:
+        foreign = MemoryProposal(
+            user_id=stranger.id,
+            companion_id="character_001",
+            source_message_id=first.user_message.id,
+            kind="emotion",
+            content="foreign proposal",
+            reason_code="emotion_context",
+        )
+        session.add(foreign)
+        session.flush()
+        foreign_id = foreign.id
+
+    replay = run_chat(instance, user, conversation)
+
+    assert foreign_id not in {item.id for item in replay.memory_proposals}
+    assert len(generator.calls) == 1
+
+
 def test_request_override_wins_and_current_input_is_last_once(session_factory) -> None:
     user, conversation = seed(session_factory)
     instance, classifier, generator, _ = service(session_factory)
@@ -297,6 +352,68 @@ def test_follow_up_must_be_due_and_available(session_factory) -> None:
     assert generator.calls == []
 
 
+def test_missing_foreign_and_deleted_follow_ups_are_not_found(
+    session_factory,
+) -> None:
+    owner, conversation = seed(session_factory)
+    stranger, stranger_conversation = seed(
+        session_factory,
+        email="followup-stranger@example.com",
+    )
+    foreign = seed_due_follow_up(
+        session_factory,
+        stranger,
+        stranger_conversation,
+        content="foreign followup",
+    )
+    deleted = seed_due_follow_up(
+        session_factory,
+        owner,
+        conversation,
+        content="deleted followup",
+    )
+    wrong_companion = seed_due_follow_up(
+        session_factory,
+        owner,
+        conversation,
+        content="wrong companion followup",
+    )
+    with session_factory.begin() as session:
+        session.get(CompanionMemory, deleted.id).deleted_at = NOW
+        session.get(CompanionMemory, wrong_companion.id).companion_id = "other"
+    instance, _, generator, _ = service(session_factory)
+
+    for memory_id in (
+        str(uuid4()),
+        foreign.id,
+        deleted.id,
+        wrong_companion.id,
+    ):
+        with pytest.raises(FollowUpNotFound, match="follow_up_not_found"):
+            run_chat(
+                instance,
+                owner,
+                conversation,
+                request_id=str(uuid4()),
+                follow_up_memory_id=memory_id,
+            )
+
+    assert generator.calls == []
+
+
+def test_completed_follow_up_is_unavailable(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    follow_up = seed_due_follow_up(session_factory, user, conversation)
+    with session_factory.begin() as session:
+        session.get(CompanionMemory, follow_up.id).follow_up_status = "completed"
+    instance, _, generator, _ = service(session_factory)
+
+    with pytest.raises(FollowUpUnavailable, match="follow_up_unavailable"):
+        run_chat(instance, user, conversation, follow_up_memory_id=follow_up.id)
+
+    assert generator.calls == []
+
+
 def test_concurrent_same_request_only_one_worker_generates(session_factory) -> None:
     user, conversation = seed(session_factory)
     instance, _, generator, _ = service(session_factory)
@@ -397,6 +514,57 @@ def test_due_follow_up_is_independent_context_and_completes_only_on_success(
         stored = session.get(CompanionMemory, follow_up.id)
         assert stored.follow_up_status == "completed"
         assert stored.follow_up_resolved_at == NOW
+
+
+def test_recent_follow_up_does_not_reduce_eight_ordinary_memories(
+    session_factory,
+) -> None:
+    user, conversation = seed(session_factory)
+    follow_up = seed_due_follow_up(session_factory, user, conversation)
+    with session_factory.begin() as session:
+        stored_follow_up = session.get(CompanionMemory, follow_up.id)
+        stored_follow_up.updated_at = NOW + timedelta(minutes=10)
+        source = session.scalar(
+            select(Message).where(Message.conversation_id == conversation.id)
+        )
+        for index in range(8):
+            proposal = MemoryProposal(
+                user_id=user.id,
+                companion_id="character_001",
+                source_message_id=source.id,
+                kind="preference",
+                content=f"ordinary-{index}",
+                reason_code="stated_preference",
+                status="approved",
+            )
+            session.add(proposal)
+            session.flush()
+            session.add(
+                CompanionMemory(
+                    user_id=user.id,
+                    companion_id="character_001",
+                    proposal_id=proposal.id,
+                    kind="preference",
+                    content=proposal.content,
+                    updated_at=NOW + timedelta(seconds=index),
+                )
+            )
+
+    instance, _, _, _ = service(session_factory)
+    context = instance._load_context(
+        user.id,
+        conversation.id,
+        follow_up.id,
+        "listen",
+        "hello",
+    )
+
+    assert len(context.memories) == 8
+    assert {item.content for item in context.memories} == {
+        f"ordinary-{index}" for index in range(8)
+    }
+    assert context.follow_up is not None
+    assert context.follow_up.id == follow_up.id
 
 
 def test_provider_failure_does_not_complete_follow_up(session_factory) -> None:

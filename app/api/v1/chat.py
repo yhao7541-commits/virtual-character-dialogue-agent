@@ -18,6 +18,7 @@ from app.companion.chat_service import (
     ChatService,
     ConversationNotFound,
     ConversationUnavailable,
+    FollowUpNotFound,
     FollowUpUnavailable,
     OnboardingRequired,
 )
@@ -74,6 +75,8 @@ async def chat(
 
 def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, ConversationNotFound):
+        return HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
+    if isinstance(exc, FollowUpNotFound):
         return HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc))
     if isinstance(exc, OnboardingRequired):
         return HTTPException(status.HTTP_403_FORBIDDEN, detail=str(exc))
