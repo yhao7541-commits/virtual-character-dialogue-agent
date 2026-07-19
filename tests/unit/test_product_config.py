@@ -1,10 +1,10 @@
 import pytest
 
 
-def test_product_settings_have_safe_local_defaults() -> None:
+def test_product_settings_have_safe_local_defaults(tmp_path) -> None:
     from app.core.config import get_settings
 
-    settings = get_settings(environ={})
+    settings = get_settings(env_path=tmp_path / "missing.env", environ={})
 
     assert settings.database_url == "sqlite:///data/app.db"
     assert settings.session_ttl_hours == 24 * 30
@@ -25,10 +25,11 @@ def test_production_rejects_developer_routes_without_override() -> None:
         validate_settings(settings)
 
 
-def test_product_settings_parse_environment_values() -> None:
+def test_product_settings_parse_environment_values(tmp_path) -> None:
     from app.core.config import get_settings
 
     settings = get_settings(
+        env_path=tmp_path / "missing.env",
         environ={
             "SESSION_TTL_HOURS": "48",
             "REGISTRATION_ENABLED": "false",
@@ -45,11 +46,14 @@ def test_product_settings_parse_environment_values() -> None:
     assert settings.allow_unsafe_developer_routes is True
 
 
-def test_product_settings_reject_non_positive_session_ttl() -> None:
+def test_product_settings_reject_non_positive_session_ttl(tmp_path) -> None:
     from app.core.config import get_settings
 
     with pytest.raises(ValueError, match="SESSION_TTL_HOURS"):
-        get_settings(environ={"SESSION_TTL_HOURS": "0"})
+        get_settings(
+            env_path=tmp_path / "missing.env",
+            environ={"SESSION_TTL_HOURS": "0"},
+        )
 
 
 @pytest.mark.parametrize("session_ttl_hours", [0, -1])
