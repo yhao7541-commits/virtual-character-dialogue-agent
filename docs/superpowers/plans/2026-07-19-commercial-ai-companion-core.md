@@ -597,7 +597,7 @@ git commit -m "feat: add Chinese companion chat experience"
 - Modify: `docs/superpowers/plans/2026-07-19-commercial-ai-companion-core.md`
 - Create: `tests/integration/test_v1_companion_flow.py`
 
-- [ ] **Step 1：新建端到端集成场景**
+- [x] **Step 1：新建端到端集成场景**
 
 新建 `tests/integration/test_v1_companion_flow.py`，完成：
 
@@ -609,7 +609,7 @@ git commit -m "feat: add Chinese companion chat experience"
 6. 验证回访变为 completed；
 7. 使用第二个账户验证会话、消息、提案、记忆和回访均不可见。
 
-- [ ] **Step 2：更新 README**
+- [x] **Step 2：更新 README**
 
 写清：
 
@@ -619,7 +619,7 @@ git commit -m "feat: add Chinese companion chat experience"
 - Phase 10 仅限受控试点，支付与完整危机安全能力尚未交付；
 - 旧开发接口仍存在但不是产品数据源。
 
-- [ ] **Step 3：运行迁移往返验证**
+- [x] **Step 3：运行迁移往返验证**
 
 对临时 SQLite 数据库运行：
 
@@ -632,7 +632,7 @@ Remove-Item -LiteralPath 'data/phase10-verification.db'
 Remove-Item Env:DATABASE_URL
 ```
 
-- [ ] **Step 4：串行运行最终验证**
+- [x] **Step 4：串行运行最终验证**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests
@@ -650,9 +650,18 @@ git status --short
 - 无未提交的应用代码；
 - 不声称支付、公开上线或 Phase 11 安全能力已完成。
 
-- [ ] **Step 5：记录真实结果并提交**
+- [x] **Step 5：记录真实结果并提交**
 
 只把真实测试数量和 Harness 结果写入 README/计划，不编造业务或留存指标。
+
+2026-07-20 实际结果：
+
+- 临时 SQLite 已完成 `upgrade head → downgrade 20260717_0001 → upgrade head`，随后删除临时数据库；
+- Pytest：`624 passed, 1 warning`；
+- Ruff：`All checks passed!`；
+- Vite：构建通过，`59 modules transformed`；
+- Harness：总分 `0.16666666666666666`，失败仍仅为 `memory:memory_001`、`rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`，相对基线无新增失败；
+- `git diff --check` 通过；交付范围仍是受控试点，不含支付、公开上线或 Phase 11 完整危机安全能力。
 
 ```powershell
 git add README.md docs/superpowers/plans/2026-07-19-commercial-ai-companion-core.md tests/integration/test_v1_companion_flow.py

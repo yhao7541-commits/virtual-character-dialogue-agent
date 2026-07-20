@@ -1,6 +1,6 @@
 # Local Character Voice Agent
 
-本项目是一个本地运行的虚拟角色对话 Agent，后端使用 FastAPI，前端使用 React。当前能力包括角色 Profile、真实 LLM 接入、MCP RAG 接入、文件型长期记忆、Skill Trace、Harness 回归评测、可选语音对话、本地授权音色管理，以及面向产品的账户、引导和会话隔离基础。
+本项目是一个本地运行的虚拟角色对话 Agent，后端使用 FastAPI，前端使用 React。当前能力包括角色 Profile、真实 LLM 接入、MCP RAG 接入、文件型长期记忆、Skill Trace、Harness 回归评测、可选语音对话、本地授权音色管理，以及面向产品的账户、引导、陪伴聊天、确认式记忆和一次性回访。
 
 ## 后端
 
@@ -49,14 +49,15 @@ Vite 默认地址：
 http://127.0.0.1:5173
 ```
 
-默认前端展示产品账户流程：
+默认前端展示产品账户和陪伴聊天流程：
 
 1. 新用户注册，确认已成年并同意当前服务条款与隐私版本。
 2. 使用邮箱和密码登录；访问令牌只保存在当前浏览器会话中。
 3. 首次登录完成新用户引导，确认正在与 AI 互动，并选择“倾听”“安慰”或“解决问题”偏好。
-4. 引导完成后进入产品首页。
+4. 引导完成后进入正式聊天页，与固定角色 `character_001` 对话。
+5. 用户可逐条批准、编辑或拒绝记忆提案；到期回访只展示一次，继续对话后标记为完成。
 
-当前阶段只完成账户、引导和会话隔离基础，**尚未提供 `/api/v1/chat`**。产品首页不会伪装成已可用的正式聊天；现有 `/api/chat` 属于旧开发接口，不是新的消费者聊天接口。
+正式产品入口使用 `/api/v1` 数据，包括 `/api/v1/chat`、产品会话、记忆提案、已批准记忆和回访。固定角色为 `character_001`。现有 `/api/chat`、文件型记忆、RAG、Harness 和语音接口属于旧开发链路；它们仍可用于本地调试，但不是正式聊天页的数据源。
 
 需要在本地前端显示旧的开发对话和 Harness 页面时：
 
@@ -75,7 +76,17 @@ npm run dev
 
 ## 产品接口与开发接口
 
-产品接口始终挂载在 `/api/v1`，当前包括注册、登录、退出、账户、新用户引导、偏好，以及账户隔离的会话创建与消息读取基础。
+产品接口始终挂载在 `/api/v1`，当前包括注册、登录、退出、账户、新用户引导、偏好、账户隔离的会话与消息、陪伴聊天、确认式记忆和一次性回访。
+
+陪伴核心新增配置：
+
+```text
+PRODUCT_TIMEZONE=Asia/Shanghai
+CHAT_REQUEST_TIMEOUT_SECONDS=300
+SUPPORT_MODE_CONFIDENCE_THRESHOLD=0.65
+```
+
+`PRODUCT_TIMEZONE` 用于产品时间语义，`CHAT_REQUEST_TIMEOUT_SECONDS` 控制幂等聊天请求的超时回收，`SUPPORT_MODE_CONFIDENCE_THRESHOLD` 控制模型分类结果是否采用；未达到阈值时使用用户偏好或安全回退。
 
 本地开发配置默认使用：
 
@@ -93,7 +104,28 @@ DEVELOPER_ROUTES_ENABLED=false
 
 生产环境关闭旧开发路由后，业务接口只保留健康检查和产品接口。应用会拒绝在生产环境中以默认安全配置启用旧开发路由；`ALLOW_UNSAFE_DEVELOPER_ROUTES=true` 只是显式的危险旁路，不是推荐的生产配置。
 
-后端默认仍可使用 mock provider 离线启动。复制 `.env.example` 到 `.env` 并填入 DashScope API Key 后，可启用真实链路：
+### mock LLM 本地演示
+
+不需要外部 API Key 即可演示账户、引导、聊天持久化和账户隔离：
+
+```powershell
+Copy-Item .env.example .env
+$env:LLM_PROVIDER="mock"
+$env:DEVELOPER_ROUTES_ENABLED="false"
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
+```
+
+另开一个 PowerShell：
+
+```powershell
+$env:VITE_DEVELOPER_UI_ENABLED="false"
+npm run dev --prefix web
+```
+
+打开 `http://127.0.0.1:5173`，注册、完成引导后即可进入 `character_001` 的正式聊天页。mock 回复只用于离线演示，不代表真实模型质量；mock 提取器不会生成可批准的记忆提案。
+
+复制 `.env.example` 到 `.env` 并填入 DashScope API Key 后，可启用真实链路：
 
 ```text
 LLM_PROVIDER=dashscope
@@ -126,6 +158,10 @@ GET /api/voice-audio/{file_name}
 
 不要提交 `.env`、数据库文件或任何真实用户数据。运行时生成的账户、会话、记忆、音频和音色样本都应留在本地或受控部署环境中；仓库只保留不含凭据的 `.env.example` 和源代码。
 
+## 交付边界
+
+Phase 10 是面向受控用户试点的文本陪伴核心，不代表已经公开上线。当前没有支付、订阅或商业化结算，也没有交付 Phase 11 规划中的完整危机识别、升级处置和人工安全运营能力；因此不应直接面向无监督公众提供高风险心理危机场景服务。
+
 ## Harness
 
 ```powershell
@@ -146,3 +182,7 @@ python -m ruff check app harness tests
 python -m harness.runners.run_all
 npm run build --prefix web
 ```
+
+Phase 10 最终验收结果记录于 `docs/superpowers/plans/2026-07-19-commercial-ai-companion-core.md`；这里只记录自动化工程验证，不把测试通过解释为留存、付费或安全效果。
+
+2026-07-20 的 Phase 10 交付验证结果：Pytest `624 passed`，Ruff 通过，Vite 构建通过（59 个模块），迁移完成 `upgrade → downgrade → upgrade` 往返。Harness 总分仍为 `0.16666666666666666`，已知失败仍仅为 `memory:memory_001`、`rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`，相对实施前基线没有新增失败。
