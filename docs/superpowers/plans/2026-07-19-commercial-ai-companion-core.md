@@ -657,7 +657,7 @@ git status --short
 2026-07-20 实际结果：
 
 - 临时 SQLite 已完成 `upgrade head → downgrade 20260717_0001 → upgrade head`，随后删除临时数据库；
-- Pytest：`624 passed, 1 warning`；
+- Pytest：`652 passed, 1 warning`；
 - Ruff：`All checks passed!`；
 - Vite：构建通过，`59 modules transformed`；
 - Harness：总分 `0.16666666666666666`，失败仍仅为 `memory:memory_001`、`rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`，相对基线无新增失败；

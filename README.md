@@ -185,4 +185,4 @@ npm run build --prefix web
 
 Phase 10 最终验收结果记录于 `docs/superpowers/plans/2026-07-19-commercial-ai-companion-core.md`；这里只记录自动化工程验证，不把测试通过解释为留存、付费或安全效果。
 
-2026-07-20 的 Phase 10 交付验证结果：Pytest `624 passed`，Ruff 通过，Vite 构建通过（59 个模块），迁移完成 `upgrade → downgrade → upgrade` 往返。Harness 总分仍为 `0.16666666666666666`，已知失败仍仅为 `memory:memory_001`、`rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`，相对实施前基线没有新增失败。
+2026-07-20 的 Phase 10 交付验证结果：Pytest `652 passed`，Ruff 通过，Vite 构建通过（59 个模块），迁移完成 `upgrade → downgrade → upgrade` 往返。Harness 总分仍为 `0.16666666666666666`，已知失败仍仅为 `memory:memory_001`、`rag:rag_001`、`skill_routing:skill_001`、`skill_routing:skill_002`，相对实施前基线没有新增失败。
