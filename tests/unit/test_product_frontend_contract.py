@@ -121,9 +121,16 @@ def test_pending_turn_store_is_session_scoped_and_never_uses_local_storage() -> 
         "savePendingTurn",
         "loadPendingTurn",
         "clearPendingScope",
+        "saveFollowUpShowCandidate",
+        "loadFollowUpShowCandidate",
+        "clearFollowUpShowCandidate",
         "clearAllProductChatState",
     ):
         assert f"function {operation}" in store
+    assert "SHOW_CANDIDATE_PREFIX" in store
+    assert "candidate.accountId !== accountId" in store
+    assert "candidate.conversationId !== conversationId" in store
+    assert "UUID_PATTERN.test(candidate.memoryId)" in store
 
 
 def test_auth_lifecycle_clears_pending_turns() -> None:
@@ -290,10 +297,16 @@ def test_due_follow_up_is_rendered_only_after_show_succeeds() -> None:
     sync_end = product_home.index("async function handleLogout")
     sync_flow = product_home[sync_start:sync_end]
     assert "await listDueFollowUps()" in sync_flow
+    load_candidate = sync_flow.index("loadFollowUpShowCandidate")
+    due_request = sync_flow.index("await listDueFollowUps()")
+    assert load_candidate < due_request
+    save_candidate = sync_flow.index("saveFollowUpShowCandidate")
     show_index = sync_flow.index("await showFollowUp")
+    assert save_candidate < show_index
+    clear_candidate = sync_flow.index("clearFollowUpShowCandidate", show_index)
     clear_error_index = sync_flow.index("setFollowUpSyncError(null)", show_index)
     render_state_index = sync_flow.index("setFollowUp(shown)", show_index)
-    assert show_index < clear_error_index < render_state_index
+    assert show_index < clear_candidate < clear_error_index < render_state_index
     request_start = sync_flow.index("setSyncingFollowUp(true)")
     due_request = sync_flow.index("await listDueFollowUps()")
     assert "setFollowUpSyncError(null)" not in sync_flow[request_start:due_request]
@@ -307,6 +320,20 @@ def test_due_follow_up_is_rendered_only_after_show_succeeds() -> None:
     assert "followUp ? (" in product_home
     assert "followUpMemoryId" in product_home
     assert "inputRef.current?.focus()" in product_home
+    assert "isUnknownFollowUpShowOutcome(caught)" in product_home
+
+
+def test_history_invalidation_preserves_pending_or_current_draft() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    history_start = product_home.index("async function loadOlderMessages")
+    history_end = product_home.index("function clearDeterminedPendingTurn")
+    history_flow = product_home[history_start:history_end]
+    assert "const preservedDraft = pending?.message ?? message" in history_flow
+    clear_scope = history_flow.index("clearPendingScope")
+    preserve = history_flow.index("const preservedDraft")
+    reinitialize = history_flow.index("initializeConversation(preservedDraft)")
+    assert preserve < clear_scope < reinitialize
 
 
 def test_product_chat_handles_conversation_invalidation_and_memory_sensitivity() -> None:

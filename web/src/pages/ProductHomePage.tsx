@@ -24,8 +24,11 @@ import {
 import { ApiError } from "../api/client";
 import { clearAuth } from "../stores/authStore";
 import {
+  clearFollowUpShowCandidate,
   clearPendingScope,
+  loadFollowUpShowCandidate,
   loadPendingTurn,
+  saveFollowUpShowCandidate,
   savePendingTurn,
   type PendingTurn
 } from "../stores/productChatStore";
@@ -219,22 +222,34 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
     setSyncingFollowUp(true);
     setFollowUp(null);
     try {
-      const due = await listDueFollowUps();
-      if (!isCurrent(generation, accountId, conversationId)) return;
-      if (!due.items[0]) {
-        setFollowUpSyncError(null);
-        return;
+      const storedCandidate = loadFollowUpShowCandidate(
+        accountId,
+        conversationId
+      );
+      let memoryId = storedCandidate?.memoryId;
+      if (!memoryId) {
+        const due = await listDueFollowUps();
+        if (!isCurrent(generation, accountId, conversationId)) return;
+        if (!due.items[0]) {
+          setFollowUpSyncError(null);
+          return;
+        }
+        memoryId = due.items[0].id;
+        saveFollowUpShowCandidate(accountId, conversationId, memoryId);
       }
-      const shown = await showFollowUp(due.items[0].id);
+      const shown = await showFollowUp(memoryId);
       if (!isCurrent(generation, accountId, conversationId)) return;
+      clearFollowUpShowCandidate(accountId, conversationId);
       setFollowUpSyncError(null);
       setFollowUp(shown);
     } catch (caught) {
       if (!isCurrent(generation, accountId, conversationId)) return;
       setFollowUp(null);
-      if (!(caught instanceof ApiError && caught.status === 401)) {
-        setFollowUpSyncError("回访暂时同步失败，请稍后重试。");
+      if (caught instanceof ApiError && caught.status === 401) return;
+      if (!isUnknownFollowUpShowOutcome(caught)) {
+        clearFollowUpShowCandidate(accountId, conversationId);
       }
+      setFollowUpSyncError("回访暂时同步失败，请稍后重试。");
     } finally {
       if (isCurrent(generation, accountId, conversationId)) {
         setSyncingFollowUp(false);
@@ -298,11 +313,11 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
     } catch (caught) {
       if (!isCurrent(generation, accountId, conversationId)) return;
       if (caught instanceof ApiError && caught.status === 404) {
+        const preservedDraft = pending?.message ?? message;
         clearPendingScope(accountId, conversationId);
         setPending(null);
-        setNotice("这段会话已失效，已为你重新连接。");
         invalidateGeneration();
-        await initializeConversation();
+        await initializeConversation(preservedDraft);
       } else {
         setError(errorMessage(caught, "更早的消息加载失败，请重试。"));
       }
@@ -853,6 +868,18 @@ function isUnknownChatOutcome(caught: unknown): boolean {
     return (
       caught.status === 0 || caught.detail === "request_in_progress"
     );
+  }
+  return (
+    caught instanceof Error &&
+    (caught.name === "TypeError" ||
+      caught.message.includes("网络连接失败") ||
+      caught.message === "Failed to fetch")
+  );
+}
+
+function isUnknownFollowUpShowOutcome(caught: unknown): boolean {
+  if (caught instanceof ApiError) {
+    return caught.status === 0;
   }
   return (
     caught instanceof Error &&

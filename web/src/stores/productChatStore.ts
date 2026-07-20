@@ -10,8 +10,15 @@ export type PendingTurn = {
   createdAt: string;
 };
 
+export type FollowUpShowCandidate = {
+  accountId: string;
+  conversationId: string;
+  memoryId: string;
+};
+
 const INDEX_KEY = "companion.pending_turn.scopes";
 const SCOPE_PREFIX = "companion.pending_turn.";
+const SHOW_CANDIDATE_PREFIX = "companion.follow_up_show.";
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SUPPORT_MODES = new Set<SupportPreference>([
@@ -22,6 +29,10 @@ const SUPPORT_MODES = new Set<SupportPreference>([
 
 function scopeKey(accountId: string, conversationId: string): string {
   return `${SCOPE_PREFIX}${encodeURIComponent(accountId)}.${encodeURIComponent(conversationId)}`;
+}
+
+function showCandidateKey(accountId: string, conversationId: string): string {
+  return `${SHOW_CANDIDATE_PREFIX}${encodeURIComponent(accountId)}.${encodeURIComponent(conversationId)}`;
 }
 
 function readIndex(): string[] {
@@ -114,7 +125,58 @@ export function clearPendingScope(
   accountId: string,
   conversationId: string
 ): void {
-  const key = scopeKey(accountId, conversationId);
+  clearStoredKey(scopeKey(accountId, conversationId));
+}
+
+export function saveFollowUpShowCandidate(
+  accountId: string,
+  conversationId: string,
+  memoryId: string
+): FollowUpShowCandidate {
+  if (!UUID_PATTERN.test(memoryId)) {
+    throw new Error("invalid follow-up show candidate");
+  }
+  const key = showCandidateKey(accountId, conversationId);
+  const candidate = { accountId, conversationId, memoryId };
+  sessionStorage.setItem(key, JSON.stringify(candidate));
+  const scopes = new Set(readIndex());
+  scopes.add(key);
+  sessionStorage.setItem(INDEX_KEY, JSON.stringify([...scopes]));
+  return candidate;
+}
+
+export function loadFollowUpShowCandidate(
+  accountId: string,
+  conversationId: string
+): FollowUpShowCandidate | null {
+  const key = showCandidateKey(accountId, conversationId);
+  const serialized = sessionStorage.getItem(key);
+  if (!serialized) return null;
+  try {
+    const candidate = JSON.parse(serialized) as Partial<FollowUpShowCandidate>;
+    if (
+      candidate.accountId !== accountId ||
+      candidate.conversationId !== conversationId ||
+      typeof candidate.memoryId !== "string" ||
+      !UUID_PATTERN.test(candidate.memoryId)
+    ) {
+      throw new Error("invalid follow-up show candidate");
+    }
+    return candidate as FollowUpShowCandidate;
+  } catch {
+    clearStoredKey(key);
+    return null;
+  }
+}
+
+export function clearFollowUpShowCandidate(
+  accountId: string,
+  conversationId: string
+): void {
+  clearStoredKey(showCandidateKey(accountId, conversationId));
+}
+
+function clearStoredKey(key: string): void {
   sessionStorage.removeItem(key);
   const scopes = readIndex().filter((item) => item !== key);
   if (scopes.length) {
