@@ -152,15 +152,19 @@ class ConversationService:
         user_id: str,
         conversation_id: str,
         *,
+        companion_id: str | None = None,
         limit: int = 50,
         before: str | None = None,
     ) -> MessagePage:
         with self._session_factory() as database_session:
+            ownership_filters = [
+                Conversation.id == conversation_id,
+                Conversation.user_id == user_id,
+            ]
+            if companion_id is not None:
+                ownership_filters.append(Conversation.companion_id == companion_id)
             owned_conversation = database_session.execute(
-                select(Conversation.id).where(
-                    Conversation.id == conversation_id,
-                    Conversation.user_id == user_id,
-                )
+                select(Conversation.id).where(*ownership_filters)
             ).scalar_one_or_none()
             if owned_conversation is None:
                 raise ConversationNotFound(_NOT_FOUND)

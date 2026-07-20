@@ -133,6 +133,7 @@ class MemorySensitivityPolicy:
         for category, patterns in {
             "health_diagnosis_treatment_medication_crisis": (
                 r"(?:诊断|确诊|治疗|用药|服药|处方|病历|癌症|抑郁症|焦虑症|糖尿病|高血压|降压药|安眠药|胰岛素|自杀|自残)",
+                r"(?:患有|得了|查出|确诊(?:了|为)?|诊断(?:为|出)?)\s*[\u4e00-\u9fff]{1,12}(?:病|癌|瘤|症)",
                 r"(?:每天|每日|长期)?(?:在)?(?:吃|服用|使用|注射)\s*(?:舍曲林|胰岛素|二甲双胍|阿司匹林|降压药|安眠药|处方药|药物)",
                 r"(?:吞(?:了|下)?\s*\d+\s*片|过量服用|服药过量)",
                 r"\b(?:diagnosed|diagnosis|treatment|medication|prescription|diabetes|hypertension|insulin|overdose)\b",
@@ -151,7 +152,7 @@ class MemorySensitivityPolicy:
             "exact_address_direct_contact": (
                 r"(?:省|市|区|县|街道|路|街|巷).{0,30}(?:号|栋|单元|室)",
                 r"\b\d{1,6}\s+[A-Z0-9.' -]{1,50}\s(?:Street|St|Road|Rd|Avenue|Ave|Boulevard|Blvd|Lane|Ln|Drive|Dr)\b",
-                r"\b1[3-9]\d{9}\b",
+                r"(?<!\d)1[3-9]\d{9}(?!\d)",
                 r"(?:电话|座机|phone|tel)\s*[:：]?\s*(?:\+\d{1,3}[- ]?)?\d{2,4}[- ]\d{6,8}\b",
                 r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
                 r"(?:微信号|微信(?:ID|账号)?|WeChat\s*(?:ID)?|QQ|Telegram)\s*[:：]?\s*@?[A-Z0-9_-]{5,}",

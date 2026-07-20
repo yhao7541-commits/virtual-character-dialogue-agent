@@ -205,6 +205,41 @@ def test_owned_empty_messages_and_unknown_conversation(product_client) -> None:
     assert unknown.status_code == 404
 
 
+def test_messages_hide_owned_non_product_companion_conversation(
+    product_client,
+) -> None:
+    client, session_factory = product_client
+    token, user_id = register(client, "legacy-owner@example.com")
+    with session_factory.begin() as database_session:
+        conversation = Conversation(
+            user_id=user_id,
+            companion_id="internal-character",
+        )
+        database_session.add(conversation)
+        database_session.flush()
+        database_session.add(
+            Message(
+                conversation_id=conversation.id,
+                role="assistant",
+                content="internal-only message",
+            )
+        )
+        conversation_id = conversation.id
+
+    response = client.get(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        headers=bearer(token),
+    )
+    unknown = client.get(
+        "/api/v1/conversations/00000000-0000-0000-0000-000000000000/messages",
+        headers=bearer(token),
+    )
+
+    assert response.status_code == 404
+    assert response.json() == unknown.json()
+    assert "internal-only message" not in response.text
+
+
 def test_messages_default_to_latest_fifty_and_page_to_older_items(
     product_client,
 ) -> None:

@@ -96,6 +96,7 @@ def list_messages(
         page = service.list_messages(
             account.user.id,
             conversation_id,
+            companion_id=COMPANION_ID,
             limit=limit,
             before=before,
         )
