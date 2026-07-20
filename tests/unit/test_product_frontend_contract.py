@@ -180,6 +180,14 @@ def test_product_home_is_a_fixed_chinese_companion_chat() -> None:
         assert developer_component not in product_home
 
 
+def test_memory_proposal_editor_matches_backend_content_limit() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    proposal_card = product_home[product_home.index("function ProposalCard") :]
+    assert "maxLength={500}" in proposal_card
+    assert "maxLength={1000}" not in proposal_card
+
+
 def test_product_chat_preserves_request_id_until_outcome_is_known() -> None:
     product_home = source("pages/ProductHomePage.tsx")
 

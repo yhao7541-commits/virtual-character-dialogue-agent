@@ -69,7 +69,7 @@ def encode_cursor(payload: object) -> str:
 def create_conversation(
     client: TestClient,
     token: str,
-    companion_id: str = "companion-a",
+    companion_id: str = "character_001",
 ):
     return client.post(
         "/api/v1/conversations",
@@ -85,13 +85,13 @@ def test_create_current_refresh_and_archive_flow(product_client) -> None:
     missing = client.get(
         "/api/v1/conversations/current",
         headers=bearer(token),
-        params={"companion_id": "companion-a"},
+        params={"companion_id": "character_001"},
     )
     first = create_conversation(client, token)
     refreshed = client.get(
         "/api/v1/conversations/current",
         headers=bearer(token),
-        params={"companion_id": "companion-a"},
+        params={"companion_id": "character_001"},
     )
     second = create_conversation(client, token)
 
@@ -141,7 +141,7 @@ def test_accounts_cannot_read_each_others_current_or_messages(product_client) ->
     foreign_current = client.get(
         "/api/v1/conversations/current",
         headers=bearer(stranger_token),
-        params={"companion_id": "companion-a"},
+        params={"companion_id": "character_001"},
     )
     foreign_messages = client.get(
         f"/api/v1/conversations/{created['id']}/messages",
@@ -319,7 +319,7 @@ def test_create_rejects_forged_owner_and_invalid_companion_ids(product_client) -
     forged = client.post(
         "/api/v1/conversations",
         headers=bearer(token),
-        json={"companion_id": "companion-a", "user_id": "forged-user"},
+        json={"companion_id": "character_001", "user_id": "forged-user"},
     )
     blank = create_conversation(client, token, "   ")
     oversized = create_conversation(client, token, "x" * 129)
@@ -352,17 +352,38 @@ def test_current_rejects_invalid_companion_ids(
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize("method", ["create", "current"])
+def test_product_conversations_reject_non_product_companion_id(
+    product_client,
+    method: str,
+) -> None:
+    client, _ = product_client
+    token, _ = register(client, f"fixed-{method}@example.com")
+
+    if method == "create":
+        response = create_conversation(client, token, "companion-a")
+    else:
+        response = client.get(
+            "/api/v1/conversations/current",
+            headers=bearer(token),
+            params={"companion_id": "companion-a"},
+        )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "invalid_companion_id"}
+
+
 def test_conversation_endpoints_require_bearer_authentication(product_client) -> None:
     client, _ = product_client
 
     responses = [
         client.get(
             "/api/v1/conversations/current",
-            params={"companion_id": "companion-a"},
+            params={"companion_id": "character_001"},
         ),
         client.post(
             "/api/v1/conversations",
-            json={"companion_id": "companion-a"},
+            json={"companion_id": "character_001"},
         ),
         client.get(
             "/api/v1/conversations/00000000-0000-0000-0000-000000000000/messages"

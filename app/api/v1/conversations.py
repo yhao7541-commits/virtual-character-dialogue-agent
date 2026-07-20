@@ -11,6 +11,7 @@ from app.api.v1.schemas import (
     MessageResponse,
 )
 from app.auth.dependencies import AuthenticatedAccount, require_account
+from app.companion.constants import COMPANION_ID
 from app.conversations.service import (
     ConversationNotFound,
     ConversationService,
@@ -34,6 +35,11 @@ def valid_companion_id(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid companion_id.",
+        )
+    if normalized != COMPANION_ID:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid_companion_id",
         )
     return normalized
 
@@ -63,6 +69,11 @@ def create_conversation(
     account: Annotated[AuthenticatedAccount, Depends(require_account)],
     service: Annotated[ConversationService, Depends(get_conversation_service)],
 ) -> ConversationResponse:
+    if request.companion_id != COMPANION_ID:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid_companion_id",
+        )
     try:
         conversation = service.create(account.user.id, request.companion_id)
     except ConversationUnavailable as exc:

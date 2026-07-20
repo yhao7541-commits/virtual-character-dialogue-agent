@@ -55,7 +55,10 @@ def register_app_state(
     app.state.memory_proposal_extractor = (
         extractor
         if extractor is not None
-        else LLMMemoryProposalExtractor(memory_llm_client)
+        else LLMMemoryProposalExtractor(
+            memory_llm_client,
+            product_timezone=settings.product_timezone,
+        )
     )
     app.state.companion_persona = (
         persona if persona is not None else load_companion_persona()

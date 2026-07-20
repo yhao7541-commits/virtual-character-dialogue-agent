@@ -110,3 +110,46 @@ def test_validate_settings_rejects_blank_product_timezone() -> None:
 
     with pytest.raises(ValueError, match="product_timezone"):
         validate_settings(Settings(product_timezone=" "))
+
+
+def test_validate_settings_rejects_unknown_iana_product_timezone() -> None:
+    from app.core.config import Settings, validate_settings
+
+    with pytest.raises(ValueError, match="product_timezone"):
+        validate_settings(Settings(product_timezone="Mars/Olympus_Mons"))
+
+
+def test_composition_root_injects_product_timezone_into_memory_extractor(
+    tmp_path,
+) -> None:
+    from app.core.config import Settings
+    from app.db.session import create_session_factory
+    from app.main import create_app
+    from app.llm.llm_client import BaseLLMClient
+
+    class RecordingLLM(BaseLLMClient):
+        def __init__(self) -> None:
+            self.messages = None
+
+        def generate(self, messages) -> str:
+            self.messages = messages
+            return "[]"
+
+    class Orchestrator:
+        def __init__(self, llm_client) -> None:
+            self.memory_llm_client = llm_client
+
+    llm = RecordingLLM()
+    session_factory = create_session_factory(
+        f"sqlite:///{(tmp_path / 'composition.db').as_posix()}"
+    )
+    app = create_app(
+        orchestrator=Orchestrator(llm),
+        character_manager=object(),
+        settings=Settings(product_timezone="UTC"),
+        session_factory=session_factory,
+    )
+
+    app.state.memory_proposal_extractor.extract("明天聊", "好")
+
+    assert "Product timezone: UTC" in str(llm.messages[0].content)

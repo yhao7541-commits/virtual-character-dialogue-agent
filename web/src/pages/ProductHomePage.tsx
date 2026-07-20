@@ -758,7 +758,7 @@ function ProposalCard({
           <label>
             想记住的内容
             <input
-              maxLength={1000}
+              maxLength={500}
               onChange={(event) => setContent(event.target.value)}
               value={content}
             />

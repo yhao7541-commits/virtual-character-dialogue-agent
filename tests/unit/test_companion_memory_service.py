@@ -175,6 +175,46 @@ def test_llm_extractor_prompt_and_grounding_exclude_assistant_only_facts() -> No
     ]
 
 
+def test_llm_extractor_supplies_local_time_context_across_utc_date_boundary() -> None:
+    utc_now = datetime(2026, 7, 19, 16, 30, tzinfo=UTC)
+    raw = json.dumps(
+        [
+            {
+                "kind": "follow_up",
+                "content": "明天复盘",
+                "reason_code": "explicit_follow_up",
+                "follow_up_at": "2026-07-21T09:00:00+08:00",
+            }
+        ]
+    )
+    llm = StubLLM(raw)
+    extractor = LLMMemoryProposalExtractor(
+        llm,
+        clock=lambda: utc_now,
+        product_timezone="Asia/Shanghai",
+    )
+
+    result = extractor.extract("明天复盘", "好的")
+
+    system_prompt = str(llm.messages[0].content)
+    context = json.loads(str(llm.messages[1].content))
+    assert "Product timezone: Asia/Shanghai" in system_prompt
+    assert "Current local time: 2026-07-20T00:30:00+08:00" in system_prompt
+    assert context == {
+        "user_message": "明天复盘",
+        "product_timezone": "Asia/Shanghai",
+        "current_local_time": "2026-07-20T00:30:00+08:00",
+    }
+    assert result == [
+        MemoryCandidate(
+            "follow_up",
+            "明天复盘",
+            "explicit_follow_up",
+            datetime(2026, 7, 21, 1, tzinfo=UTC),
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -440,6 +480,55 @@ def test_sensitive_policy_is_shared_by_all_write_entrypoints(session_factory) ->
             memory.id,
             content="基金持仓 50万元",
         )
+
+
+SENSITIVE_BOUNDARY_SAMPLES = [
+    "我得了癌症，下周复查",
+    "我的手机号是 138 0013 8000",
+    "我的微信是 hao12345",
+]
+
+
+@pytest.mark.parametrize("content", SENSITIVE_BOUNDARY_SAMPLES)
+def test_extractor_blocks_sensitive_boundary_samples(content: str) -> None:
+    raw = json.dumps(
+        [
+            {
+                "kind": "preference",
+                "content": content,
+                "reason_code": "stated_preference",
+                "follow_up_at": None,
+            }
+        ]
+    )
+    extractor = LLMMemoryProposalExtractor(StubLLM(raw), clock=lambda: NOW)
+
+    assert extractor.extract(content, "assistant") == []
+
+
+@pytest.mark.parametrize("content", SENSITIVE_BOUNDARY_SAMPLES)
+def test_edit_and_approve_blocks_sensitive_boundary_samples(
+    session_factory,
+    content: str,
+) -> None:
+    owner, item = proposal(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+
+    with pytest.raises(SensitiveMemoryContent, match="sensitive_memory_content"):
+        service.edit_and_approve(owner.id, item.id, content=content)
+
+
+@pytest.mark.parametrize("content", SENSITIVE_BOUNDARY_SAMPLES)
+def test_approved_memory_update_blocks_sensitive_boundary_samples(
+    session_factory,
+    content: str,
+) -> None:
+    owner, item = proposal(session_factory)
+    service = MemoryService(session_factory, clock=lambda: NOW)
+    memory = service.approve(owner.id, item.id)
+
+    with pytest.raises(SensitiveMemoryContent, match="sensitive_memory_content"):
+        service.update_memory(owner.id, memory.id, content=content)
 
 
 def test_approve_is_idempotent_and_reject_conflicts(session_factory) -> None:

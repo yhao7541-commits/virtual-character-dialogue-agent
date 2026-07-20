@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 from typing import Mapping
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,10 @@ def validate_settings(settings: Settings) -> None:
     ]
     if missing:
         raise ValueError(f"Missing required settings: {', '.join(missing)}")
+    try:
+        ZoneInfo(settings.product_timezone)
+    except ZoneInfoNotFoundError:
+        raise ValueError("product_timezone must be a valid IANA timezone") from None
     if settings.session_ttl_hours <= 0:
         raise ValueError("session_ttl_hours must be a positive integer")
     if settings.chat_request_timeout_seconds <= 0:

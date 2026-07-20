@@ -8,6 +8,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import and_, or_, select, update
@@ -131,7 +132,7 @@ class MemorySensitivityPolicy:
         category: tuple(re.compile(pattern, re.IGNORECASE) for pattern in patterns)
         for category, patterns in {
             "health_diagnosis_treatment_medication_crisis": (
-                r"(?:诊断|确诊|治疗|用药|服药|处方|病历|抑郁症|焦虑症|糖尿病|高血压|降压药|安眠药|胰岛素|自杀|自残)",
+                r"(?:诊断|确诊|治疗|用药|服药|处方|病历|癌症|抑郁症|焦虑症|糖尿病|高血压|降压药|安眠药|胰岛素|自杀|自残)",
                 r"(?:每天|每日|长期)?(?:在)?(?:吃|服用|使用|注射)\s*(?:舍曲林|胰岛素|二甲双胍|阿司匹林|降压药|安眠药|处方药|药物)",
                 r"(?:吞(?:了|下)?\s*\d+\s*片|过量服用|服药过量)",
                 r"\b(?:diagnosed|diagnosis|treatment|medication|prescription|diabetes|hypertension|insulin|overdose)\b",
@@ -154,6 +155,7 @@ class MemorySensitivityPolicy:
                 r"(?:电话|座机|phone|tel)\s*[:：]?\s*(?:\+\d{1,3}[- ]?)?\d{2,4}[- ]\d{6,8}\b",
                 r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
                 r"(?:微信号|微信(?:ID|账号)?|WeChat\s*(?:ID)?|QQ|Telegram)\s*[:：]?\s*@?[A-Z0-9_-]{5,}",
+                r"(?:我的)?微信(?:号|ID|账号)?\s*(?:是|为|[:：])?\s*@?[A-Z0-9_-]{5,}",
             ),
             "bank_payment_debt_detailed_finance": (
                 r"(?:银行卡|信用卡|卡号|支付宝账号|支付账户|bank account|credit card)",
@@ -166,8 +168,9 @@ class MemorySensitivityPolicy:
 
     def is_sensitive(self, content: str) -> bool:
         normalized = unicodedata.normalize("NFKC", content)
+        contact_normalized = re.sub(r"(?<=\d)[\s-]+(?=\d)", "", normalized)
         return any(
-            pattern.search(normalized)
+            pattern.search(normalized) or pattern.search(contact_normalized)
             for patterns in self._RULES.values()
             for pattern in patterns
         )
@@ -193,10 +196,13 @@ class LLMMemoryProposalExtractor:
         llm_client: BaseLLMClient,
         *,
         clock=utc_now,
+        product_timezone: str = "Asia/Shanghai",
         sensitivity_policy: MemorySensitivityPolicy | None = None,
     ) -> None:
         self._llm_client = llm_client
         self._clock = clock
+        self._product_timezone = product_timezone
+        self._timezone = ZoneInfo(product_timezone)
         self._sensitivity = sensitivity_policy or MemorySensitivityPolicy()
 
     def extract(
@@ -206,6 +212,8 @@ class LLMMemoryProposalExtractor:
     ) -> list[MemoryCandidate]:
         del assistant_reply
         try:
+            now = self._clock()
+            local_now_text = now.astimezone(self._timezone).isoformat()
             raw = self._llm_client.generate(
                 [
                     SystemMessage(
@@ -220,12 +228,20 @@ class LLMMemoryProposalExtractor:
                             "not directly quoted from the user. "
                             "kind: event|emotion|preference|follow_up; reason_code: "
                             "future_event|stated_preference|explicit_follow_up|emotion_context. "
-                            "follow_up_at is null or an ISO-8601 timezone-aware timestamp."
+                            "follow_up_at is null or an ISO-8601 timezone-aware timestamp. "
+                            f"Product timezone: {self._product_timezone}. "
+                            f"Current local time: {local_now_text}. "
+                            "Resolve relative dates such as today and tomorrow from this "
+                            "timezone and local time."
                         )
                     ),
                     HumanMessage(
                         content=json.dumps(
-                            {"user_message": user_message},
+                            {
+                                "user_message": user_message,
+                                "product_timezone": self._product_timezone,
+                                "current_local_time": local_now_text,
+                            },
                             ensure_ascii=False,
                         )
                     ),
@@ -234,7 +250,6 @@ class LLMMemoryProposalExtractor:
             payload = json.loads(raw, object_pairs_hook=_strict_object)
             if not isinstance(payload, list):
                 raise ValueError("not an array")
-            now = self._clock()
             candidates: list[MemoryCandidate] = []
             seen = set()
             for item in payload:
