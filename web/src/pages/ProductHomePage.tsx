@@ -47,13 +47,6 @@ const SUPPORT_CHOICES: Array<{
   { label: "陪我理一理", value: "problem_solve" }
 ];
 
-const TERMINAL_REQUEST_CODES = new Set([
-  "request_abandoned",
-  "reply_provider_failed",
-  "persistence_failed",
-  "request_id_conflict"
-]);
-
 type ProductHomePageProps = {
   user: AuthUser;
 };
@@ -73,6 +66,9 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [initializationError, setInitializationError] = useState<string | null>(
+    null
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [followUpSyncError, setFollowUpSyncError] = useState<string | null>(null);
   const [syncingFollowUp, setSyncingFollowUp] = useState(false);
@@ -81,7 +77,11 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
   const generationRef = useRef(0);
   const accountIdRef = useRef(user.id);
   const conversationIdRef = useRef<string | null>(null);
+  const followUpRef = useRef<Memory | null>(null);
+  const scrollToBottomRef = useRef<ScrollBehavior | null>(null);
+  const loadingHistoryRef = useRef(false);
   accountIdRef.current = user.id;
+  followUpRef.current = followUp;
 
   function isCurrent(
     generation: number,
@@ -101,69 +101,96 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
     conversationIdRef.current = null;
   }
 
-  const initializeConversation = useCallback(async () => {
-    const generation = ++generationRef.current;
-    const accountId = user.id;
-    conversationIdRef.current = null;
-    setInitializing(true);
-    setSending(false);
-    setLoadingOlder(false);
-    setError(null);
-    setFollowUp(null);
-    try {
-      let activeConversation: Conversation;
+  const initializeConversation = useCallback(
+    async (draftToPreserve?: string) => {
+      const generation = ++generationRef.current;
+      const accountId = user.id;
+      conversationIdRef.current = null;
+      followUpRef.current = null;
+      scrollToBottomRef.current = null;
+      loadingHistoryRef.current = false;
+      setInitializing(true);
+      setSending(false);
+      setLoadingOlder(false);
+      setError(null);
+      setInitializationError(null);
+      setConversation(null);
+      setMessages([]);
+      setNextCursor(null);
+      setProposals([]);
+      setFollowUp(null);
+      setPending(null);
+      setMessage(draftToPreserve?.trim() ?? "");
+      setSupportMode(undefined);
+      setFollowUpMemoryId(null);
+      setFollowUpSyncError(null);
+      setNotice(
+        draftToPreserve
+          ? "已保留刚才的内容，重新连接后可使用新请求发送。"
+          : null
+      );
       try {
-        activeConversation = await getCurrentConversation();
+        let activeConversation: Conversation;
+        try {
+          activeConversation = await getCurrentConversation();
+        } catch (caught) {
+          if (!isCurrent(generation, accountId)) return;
+          if (!(caught instanceof ApiError) || caught.status !== 404) {
+            throw caught;
+          }
+          try {
+            activeConversation = await createConversation();
+          } catch (createError) {
+            if (!isCurrent(generation, accountId)) return;
+            if (
+              !(createError instanceof ApiError) ||
+              createError.status !== 409
+            ) {
+              throw createError;
+            }
+            activeConversation = await getCurrentConversation();
+          }
+        }
+        if (!isCurrent(generation, accountId)) return;
+
+        const [history, proposalPage] = await Promise.all([
+          listMessages(activeConversation.id),
+          listMemoryProposals()
+        ]);
+        if (!isCurrent(generation, accountId)) return;
+        conversationIdRef.current = activeConversation.id;
+        scrollToBottomRef.current = "auto";
+        setConversation(activeConversation);
+        setMessages(history.items);
+        setNextCursor(history.next_cursor);
+        setProposals(proposalPage.items);
+
+        const saved = loadPendingTurn(accountId, activeConversation.id);
+        setPending(saved);
+        if (saved) {
+          setMessage(saved.message);
+          setSupportMode(saved.supportMode);
+          setFollowUpMemoryId(saved.followUpMemoryId ?? null);
+        } else {
+          setMessage(draftToPreserve?.trim() ?? "");
+          setSupportMode(undefined);
+          setFollowUpMemoryId(null);
+        }
+
+        await syncDueFollowUp(generation, accountId, activeConversation.id);
       } catch (caught) {
         if (!isCurrent(generation, accountId)) return;
-        if (!(caught instanceof ApiError) || caught.status !== 404) {
-          throw caught;
-        }
-        try {
-          activeConversation = await createConversation();
-        } catch (createError) {
-          if (!isCurrent(generation, accountId)) return;
-          if (!(createError instanceof ApiError) || createError.status !== 409) {
-            throw createError;
-          }
-          activeConversation = await getCurrentConversation();
+        setInitializationError(
+          errorMessage(caught, "聊天暂时无法加载，请稍后重试。")
+        );
+      } finally {
+        if (isCurrent(generation, accountId)) {
+          setInitializing(false);
         }
       }
-      if (!isCurrent(generation, accountId)) return;
-
-      const [history, proposalPage] = await Promise.all([
-        listMessages(activeConversation.id),
-        listMemoryProposals()
-      ]);
-      if (!isCurrent(generation, accountId)) return;
-      conversationIdRef.current = activeConversation.id;
-      setConversation(activeConversation);
-      setMessages(history.items);
-      setNextCursor(history.next_cursor);
-      setProposals(proposalPage.items);
-
-      const saved = loadPendingTurn(accountId, activeConversation.id);
-      setPending(saved);
-      if (saved) {
-        setMessage(saved.message);
-        setSupportMode(saved.supportMode);
-        setFollowUpMemoryId(saved.followUpMemoryId ?? null);
-      } else {
-        setMessage("");
-        setSupportMode(undefined);
-        setFollowUpMemoryId(null);
-      }
-
-      await syncDueFollowUp(generation, accountId, activeConversation.id);
-    } catch (caught) {
-      if (!isCurrent(generation, accountId)) return;
-      setError(errorMessage(caught, "聊天暂时无法加载，请稍后重试。"));
-    } finally {
-      if (isCurrent(generation, accountId)) {
-        setInitializing(false);
-      }
-    }
-  }, [user.id]);
+    },
+    [user.id]
+  );
 
   useEffect(() => {
     void initializeConversation();
@@ -174,13 +201,14 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
   }, [initializeConversation]);
 
   useEffect(() => {
-    if (!sending) {
-      messagesRef.current?.scrollTo({
-        top: messagesRef.current.scrollHeight,
-        behavior: "smooth"
-      });
+    const behavior = scrollToBottomRef.current;
+    if (!behavior || loadingHistoryRef.current) return;
+    const container = messagesRef.current;
+    if (container) {
+      container.scrollTo({ top: container.scrollHeight, behavior });
     }
-  }, [messages, sending]);
+    scrollToBottomRef.current = null;
+  }, [messages]);
 
   async function syncDueFollowUp(
     generation: number,
@@ -250,8 +278,23 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
     try {
       const page = await listMessages(conversationId, nextCursor);
       if (!isCurrent(generation, accountId, conversationId)) return;
+      const container = messagesRef.current;
+      const previousScrollHeight = container?.scrollHeight ?? 0;
+      const previousScrollTop = container?.scrollTop ?? 0;
+      loadingHistoryRef.current = true;
       setMessages((current) => mergeMessages(page.items, current));
       setNextCursor(page.next_cursor);
+      requestAnimationFrame(() => {
+        if (!isCurrent(generation, accountId, conversationId)) return;
+        const currentContainer = messagesRef.current;
+        if (currentContainer) {
+          currentContainer.scrollTop =
+            previousScrollTop +
+            (currentContainer.scrollHeight - previousScrollHeight);
+        }
+        loadingHistoryRef.current = false;
+        setLoadingOlder(false);
+      });
     } catch (caught) {
       if (!isCurrent(generation, accountId, conversationId)) return;
       if (caught instanceof ApiError && caught.status === 404) {
@@ -264,10 +307,27 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
         setError(errorMessage(caught, "更早的消息加载失败，请重试。"));
       }
     } finally {
-      if (isCurrent(generation, accountId, conversationId)) {
+      if (
+        isCurrent(generation, accountId, conversationId) &&
+        !loadingHistoryRef.current
+      ) {
         setLoadingOlder(false);
       }
     }
+  }
+
+  function clearDeterminedPendingTurn(
+    accountId: string,
+    conversationId: string
+  ) {
+    clearPendingScope(accountId, conversationId);
+    setPending(null);
+  }
+
+  function abandonPendingTurn() {
+    if (!conversation) return;
+    clearDeterminedPendingTurn(user.id, conversation.id);
+    setError("已放弃上次未确认的请求。正文仍已保留，可重新发送。");
   }
 
   function handleSubmit(event: FormEvent) {
@@ -312,6 +372,7 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
           : {})
       });
       if (!isCurrent(generation, accountId, conversationId)) return;
+      scrollToBottomRef.current = "smooth";
       setMessages((current) =>
         mergeMessages(current, [result.user_message, result.assistant_message])
       );
@@ -322,14 +383,22 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
       setPending(null);
       setMessage("");
       setSupportMode(undefined);
-      setFollowUpMemoryId(null);
-      setFollowUp(null);
+      if (turn.followUpMemoryId) {
+        setFollowUpMemoryId((current) =>
+          current === turn.followUpMemoryId ? null : current
+        );
+      }
+      if (
+        turn.followUpMemoryId &&
+        followUpRef.current?.id === turn.followUpMemoryId
+      ) {
+        setFollowUp(null);
+      }
       setNotice("云翎回复了你。");
     } catch (caught) {
       if (!isCurrent(generation, accountId, conversationId)) return;
       if (isFollowUpInvalidError(caught)) {
-        clearPendingScope(accountId, conversationId);
-        setPending(null);
+        clearDeterminedPendingTurn(accountId, conversationId);
         setFollowUpMemoryId(null);
         setFollowUp(null);
         setError(
@@ -338,24 +407,17 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
       } else if (isConversationInvalidError(caught)) {
         clearPendingScope(accountId, conversationId);
         setPending(null);
-        setNotice("这段会话已失效，已为你重新连接；刚才的内容没有自动重发。");
         invalidateGeneration();
-        await initializeConversation();
-      } else if (
-        caught instanceof ApiError &&
-        caught.detail &&
-        TERMINAL_REQUEST_CODES.has(caught.detail)
-      ) {
-        clearPendingScope(accountId, conversationId);
-        setPending(null);
-        setError("这次发送已明确失败。内容已保留，再次发送会使用新的请求。");
-      } else {
-        // Network failures and request_in_progress have an unknown outcome.
+        await initializeConversation(turn.message);
+      } else if (isUnknownChatOutcome(caught)) {
         const detail =
           caught instanceof ApiError && caught.detail === "request_in_progress"
             ? "请求仍在处理中，请稍后使用原请求重试。"
             : "发送结果暂时无法确认，请使用原请求重试，避免重复消息。";
         setError(detail);
+      } else {
+        clearDeterminedPendingTurn(accountId, conversationId);
+        setError(determinedChatErrorMessage(caught));
       }
     } finally {
       if (isCurrent(generation, accountId, conversationId)) {
@@ -400,6 +462,27 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
         <section className="product-loading-card" aria-live="polite">
           <div className="product-loading-dot" aria-hidden="true" />
           <p>正在连接云翎并加载对话…</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (!conversation && initializationError) {
+    return (
+      <main className="product-page">
+        <section
+          className="product-loading-card product-restore-error-card"
+          aria-live="polite"
+        >
+          <p className="product-eyebrow">暂时无法进入陪伴空间</p>
+          <p>{initializationError}</p>
+          <button
+            className="product-primary-button"
+            onClick={() => void initializeConversation(message || undefined)}
+            type="button"
+          >
+            重新连接
+          </button>
         </section>
       </main>
     );
@@ -484,6 +567,10 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
               className="product-message-list"
               ref={messagesRef}
               aria-label="与云翎的消息"
+              aria-busy={loadingOlder}
+              aria-live="polite"
+              aria-relevant="additions"
+              role="log"
             >
               {nextCursor ? (
                 <button
@@ -527,13 +614,22 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
                     <strong>上次发送结果尚未确认</strong>
                     <span>为避免重复，系统保留了原请求。</span>
                   </div>
-                  <button
-                    disabled={sending}
-                    onClick={() => sendTurn(pending)}
-                    type="button"
-                  >
-                    使用原请求重试
-                  </button>
+                  <div className="pending-turn-actions">
+                    <button
+                      disabled={sending}
+                      onClick={() => sendTurn(pending)}
+                      type="button"
+                    >
+                      使用原请求重试
+                    </button>
+                    <button
+                      disabled={sending}
+                      onClick={abandonPendingTurn}
+                      type="button"
+                    >
+                      放弃本次并新建请求
+                    </button>
+                  </div>
                 </div>
               ) : null}
               {error ? <p className="product-error">{error}</p> : null}
@@ -750,6 +846,36 @@ function isConversationInvalidError(caught: unknown): caught is ApiError {
     (caught.detail === "conversation_not_found" ||
       caught.detail === "conversation_unavailable")
   );
+}
+
+function isUnknownChatOutcome(caught: unknown): boolean {
+  if (caught instanceof ApiError) {
+    return (
+      caught.status === 0 || caught.detail === "request_in_progress"
+    );
+  }
+  return (
+    caught instanceof Error &&
+    (caught.name === "TypeError" ||
+      caught.message.includes("网络连接失败") ||
+      caught.message === "Failed to fetch")
+  );
+}
+
+function determinedChatErrorMessage(caught: unknown): string {
+  if (!(caught instanceof ApiError)) {
+    return "这次发送未成功。正文已保留，再次发送会使用新的请求。";
+  }
+  if (caught.status === 422) {
+    return "消息内容未通过校验。正文已保留，请调整后重新发送。";
+  }
+  if (caught.status === 403) {
+    return "当前账户暂时不能发送。正文已保留，请检查账户状态。";
+  }
+  if (caught.status === 429) {
+    return "发送过于频繁。正文已保留，请稍后使用新请求发送。";
+  }
+  return "服务已明确返回发送失败。正文已保留，再次发送会使用新的请求。";
 }
 
 function formatTime(value: string): string {

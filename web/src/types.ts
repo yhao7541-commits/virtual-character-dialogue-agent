@@ -172,7 +172,7 @@ export type Conversation = {
 export type ProductMessage = {
   id: string;
   conversation_id: string;
-  role: "user" | "assistant" | string;
+  role: "user" | "assistant";
   content: string;
   support_mode: string | null;
   risk_level: string | null;
@@ -227,8 +227,7 @@ export type FollowUpStatus =
   | "pending"
   | "shown"
   | "completed"
-  | "dismissed"
-  | string;
+  | "dismissed";
 
 export type Memory = {
   id: string;

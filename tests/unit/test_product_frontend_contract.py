@@ -111,6 +111,12 @@ def test_pending_turn_store_is_session_scoped_and_never_uses_local_storage() -> 
     assert "requestId" in store
     assert "followUpMemoryId" in store
     assert "createdAt" in store
+    assert "UUID_PATTERN" in store
+    assert "SUPPORT_MODES" in store
+    assert "Date.parse" in store
+    assert "message.length > 4000" in store
+    assert "pending.accountId !== accountId" in store
+    assert "pending.conversationId !== conversationId" in store
     for operation in (
         "savePendingTurn",
         "loadPendingTurn",
@@ -174,11 +180,11 @@ def test_product_chat_preserves_request_id_until_outcome_is_known() -> None:
     assert "retryPending" in product_home
     assert "turn.requestId" in product_home
     assert "request_in_progress" in product_home
-    assert "TERMINAL_REQUEST_CODES" in product_home
-    assert "request_abandoned" in product_home
-    assert "reply_provider_failed" in product_home
-    assert "persistence_failed" in product_home
-    assert "request_id_conflict" in product_home
+    assert "isUnknownChatOutcome(caught)" in product_home
+    assert 'caught.detail === "request_in_progress"' in product_home
+    assert "caught.status === 0" in product_home
+    assert "clearDeterminedPendingTurn" in product_home
+    assert "放弃本次并新建请求" in product_home
     assert "conversation_unavailable" in product_home
     assert "follow_up_unavailable" in product_home
     assert "savePendingTurn" in product_home
@@ -234,6 +240,49 @@ def test_product_chat_guards_async_state_by_generation_and_identity() -> None:
     )
 
 
+def test_initialize_clears_old_view_before_await_and_preserves_only_explicit_draft() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    start = product_home.index("const initializeConversation")
+    first_await = product_home.index("await getCurrentConversation()", start)
+    setup = product_home[start:first_await]
+    assert "draftToPreserve?: string" in setup
+    for reset in (
+        "setConversation(null)",
+        "setMessages([])",
+        "setProposals([])",
+        "setFollowUp(null)",
+        "setPending(null)",
+        "conversationIdRef.current = null",
+        "setInitializing(true)",
+    ):
+        assert reset in setup
+    assert "setMessage(draftToPreserve?.trim() ?? \"\")" in setup
+    assert "initializeConversation(turn.message)" in product_home
+    assert "initializeConversation()" in product_home
+
+
+def test_initialization_failure_has_a_retryable_error_card() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    assert "initializationError" in product_home
+    assert "聊天暂时无法加载，请稍后重试。" in product_home
+    assert "重新连接" in product_home
+    assert "void initializeConversation()" in product_home
+    assert "!conversation && initializationError" in product_home
+
+
+def test_chat_success_only_clears_the_follow_up_that_was_sent() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    success_start = product_home.index("const result = await sendCompanionChat")
+    success_end = product_home.index("} catch (caught)", success_start)
+    success_flow = product_home[success_start:success_end]
+    assert "turn.followUpMemoryId" in success_flow
+    assert "followUpRef.current?.id === turn.followUpMemoryId" in success_flow
+    assert "setFollowUp(null)" in success_flow
+
+
 def test_due_follow_up_is_rendered_only_after_show_succeeds() -> None:
     product_home = source("pages/ProductHomePage.tsx")
 
@@ -269,6 +318,37 @@ def test_product_chat_handles_conversation_invalidation_and_memory_sensitivity()
     assert "这条内容较敏感" in product_home
 
 
+def test_history_prepend_preserves_scroll_anchor_and_does_not_force_bottom() -> None:
+    product_home = source("pages/ProductHomePage.tsx")
+
+    assert "previousScrollHeight" in product_home
+    assert "previousScrollTop" in product_home
+    assert "requestAnimationFrame" in product_home
+    assert "scrollHeight - previousScrollHeight" in product_home
+    assert "scrollToBottomRef" in product_home
+    assert "loadingHistoryRef" in product_home
+    assert 'role="log"' in product_home
+    assert 'aria-live="polite"' in product_home
+    assert 'aria-relevant="additions"' in product_home
+    assert "aria-busy={loadingOlder}" in product_home
+
+
+def test_product_types_and_mobile_viewport_are_closed_and_safe() -> None:
+    types = source("types.ts")
+    styles = source("styles.css")
+
+    product_message_start = types.index("export type ProductMessage")
+    product_message_end = types.index("export type MessagePage")
+    assert '| string' not in types[product_message_start:product_message_end]
+    follow_up_start = types.index("export type FollowUpStatus")
+    follow_up_end = types.index("export type Memory =")
+    assert "| string" not in types[follow_up_start:follow_up_end]
+    assert "100dvh" in styles
+    assert "safe-area-inset" in styles
+    mobile_start = styles.rindex("@media (max-width: 720px)")
+    assert "min-height: 0" in styles[mobile_start:]
+
+
 def test_app_defaults_to_product_and_gates_existing_developer_pages() -> None:
     app = source("App.tsx")
 
@@ -281,6 +361,7 @@ def test_app_defaults_to_product_and_gates_existing_developer_pages() -> None:
     assert "RegisterPage" in app
     assert "OnboardingPage" in app
     assert "ProductHomePage" in app
+    assert "key={auth.user.id}" in app
 
 
 def test_app_does_not_trust_cached_user_when_session_refresh_fails() -> None:

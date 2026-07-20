@@ -143,5 +143,5 @@ function ProductApp() {
     return <OnboardingPage />;
   }
 
-  return <ProductHomePage user={auth.user} />;
+  return <ProductHomePage key={auth.user.id} user={auth.user} />;
 }

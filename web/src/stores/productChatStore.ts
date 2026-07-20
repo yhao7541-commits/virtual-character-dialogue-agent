@@ -1,6 +1,8 @@
 import type { SupportPreference } from "../types";
 
 export type PendingTurn = {
+  accountId: string;
+  conversationId: string;
   requestId: string;
   message: string;
   supportMode?: SupportPreference;
@@ -10,6 +12,13 @@ export type PendingTurn = {
 
 const INDEX_KEY = "companion.pending_turn.scopes";
 const SCOPE_PREFIX = "companion.pending_turn.";
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SUPPORT_MODES = new Set<SupportPreference>([
+  "listen",
+  "comfort",
+  "problem_solve"
+]);
 
 function scopeKey(accountId: string, conversationId: string): string {
   return `${SCOPE_PREFIX}${encodeURIComponent(accountId)}.${encodeURIComponent(conversationId)}`;
@@ -29,10 +38,15 @@ function readIndex(): string[] {
 export function savePendingTurn(
   accountId: string,
   conversationId: string,
-  pending: PendingTurn
+  pending: Omit<PendingTurn, "accountId" | "conversationId">
 ): PendingTurn {
   const key = scopeKey(accountId, conversationId);
-  const stored = { ...pending, message: pending.message.trim() };
+  const stored: PendingTurn = {
+    ...pending,
+    accountId,
+    conversationId,
+    message: pending.message.trim()
+  };
   sessionStorage.setItem(key, JSON.stringify(stored));
   const scopes = new Set(readIndex());
   scopes.add(key);
@@ -50,19 +64,50 @@ export function loadPendingTurn(
     return null;
   }
   try {
-    const value = JSON.parse(serialized) as Partial<PendingTurn>;
-    if (
-      typeof value.requestId !== "string" ||
-      typeof value.message !== "string" ||
-      typeof value.createdAt !== "string"
-    ) {
+    const value = JSON.parse(serialized) as unknown;
+    if (!isValidPendingTurn(value, accountId, conversationId)) {
       throw new Error("invalid pending turn");
     }
-    return value as PendingTurn;
+    return value;
   } catch {
     clearPendingScope(accountId, conversationId);
     return null;
   }
+}
+
+function isValidPendingTurn(
+  value: unknown,
+  accountId: string,
+  conversationId: string
+): value is PendingTurn {
+  if (!value || typeof value !== "object") return false;
+  const pending = value as Partial<PendingTurn>;
+  if (
+    pending.accountId !== accountId ||
+    pending.conversationId !== conversationId ||
+    typeof pending.requestId !== "string" ||
+    !UUID_PATTERN.test(pending.requestId) ||
+    typeof pending.message !== "string" ||
+    typeof pending.createdAt !== "string" ||
+    Number.isNaN(Date.parse(pending.createdAt))
+  ) {
+    return false;
+  }
+  const message = pending.message.trim();
+  if (!message || message.length > 4000 || message !== pending.message) {
+    return false;
+  }
+  if (
+    pending.supportMode !== undefined &&
+    !SUPPORT_MODES.has(pending.supportMode)
+  ) {
+    return false;
+  }
+  return (
+    pending.followUpMemoryId === undefined ||
+    (typeof pending.followUpMemoryId === "string" &&
+      UUID_PATTERN.test(pending.followUpMemoryId))
+  );
 }
 
 export function clearPendingScope(
