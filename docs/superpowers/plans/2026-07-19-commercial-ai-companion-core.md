@@ -540,7 +540,7 @@ git commit -m "feat: add idempotent companion chat"
 - Modify: `web/src/styles.css`
 - Modify: `tests/unit/test_product_frontend_contract.py`
 
-- [ ] **Step 1：先写静态前端契约失败测试**
+- [x] **Step 1：先写静态前端契约失败测试**
 
 断言：
 
@@ -553,19 +553,19 @@ git commit -m "feat: add idempotent companion chat"
 - logout、401、账户切换、会话失效时清除待发送轮次；
 - 页面明确“AI 陪伴，不是真人”，不声称心理治疗。
 
-- [ ] **Step 2：确认失败**
+- [x] **Step 2：确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_product_frontend_contract.py -q
 ```
 
-- [ ] **Step 3：实现类型、API 和请求恢复状态**
+- [x] **Step 3：实现类型、API 和请求恢复状态**
 
 `companionApi.ts` 只包装 V1 接口。`productChatStore.ts` 只管理一个待发送轮次，
 键必须包含当前用户 ID 与会话 ID。将清理函数接入 `clearAuth()`；不要把消息内容写入
 `localStorage`。
 
-- [ ] **Step 4：将占位首页替换为正式聊天 UI**
+- [x] **Step 4：将占位首页替换为正式聊天 UI**
 
 页面至少包含：
 
@@ -578,7 +578,7 @@ git commit -m "feat: add idempotent companion chat"
 
 保持既有认证、新用户引导和开发页面开关不变。
 
-- [ ] **Step 5：验证并提交**
+- [x] **Step 5：验证并提交**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_product_frontend_contract.py -q
