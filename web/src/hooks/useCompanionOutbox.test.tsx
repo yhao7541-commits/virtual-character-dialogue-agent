@@ -771,6 +771,68 @@ describe("useCompanionOutbox", () => {
     ).toBe(false);
   });
 
+  it("notifies the current subscriber when recreation finishes after a same-scope takeover", async () => {
+    const nextConversationId = "conversation-2";
+    const pendingRecreation = deferred<string>();
+    const sendChat = vi
+      .fn()
+      .mockRejectedValue(trustedError(404, "conversation_not_found"));
+    const recreateConversation = vi
+      .fn()
+      .mockReturnValue(pendingRecreation.promise);
+    const oldOnScopeMigrated = vi.fn();
+    const first = renderOutbox({
+      sendChat,
+      recreateConversation,
+      onScopeMigrated: oldOnScopeMigrated
+    });
+    let oldIds: string[] = [];
+    act(() => {
+      oldIds = [
+        first.result.current.enqueue({ message: "first body" }).requestId,
+        first.result.current.enqueue({ message: "second body" }).requestId
+      ];
+    });
+    await waitFor(() => expect(recreateConversation).toHaveBeenCalledTimes(1));
+
+    first.unmount();
+    const currentOnScopeMigrated = vi.fn();
+    renderOutbox({
+      sendChat,
+      recreateConversation,
+      onScopeMigrated: currentOnScopeMigrated
+    });
+    expect(sendChat).toHaveBeenCalledTimes(1);
+    expect(recreateConversation).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pendingRecreation.resolve(nextConversationId);
+      await pendingRecreation.promise;
+    });
+
+    await waitFor(() => expect(currentOnScopeMigrated).toHaveBeenCalledTimes(1));
+    expect(currentOnScopeMigrated).toHaveBeenCalledWith({
+      accountId,
+      previousConversationId: conversationId,
+      conversationId: nextConversationId
+    });
+    expect(oldOnScopeMigrated).not.toHaveBeenCalled();
+    expect(sendChat).toHaveBeenCalledTimes(1);
+    expect(recreateConversation).toHaveBeenCalledTimes(1);
+    expect(getOutboxSnapshot(accountId, conversationId)).toEqual({
+      turns: [],
+      recoveryDrafts: []
+    });
+    const migrated = getOutboxSnapshot(accountId, nextConversationId).turns;
+    expect(migrated.map(({ message, status }) => ({ message, status }))).toEqual([
+      { message: "first body", status: "queued" },
+      { message: "second body", status: "queued" }
+    ]);
+    expect(
+      migrated.some((turn) => oldIds.includes(turn.requestId))
+    ).toBe(false);
+  });
+
   it("ignores a late conversation recreation after its scope is disposed", async () => {
     const pendingRecreation = deferred<string>();
     const onScopeMigrated = vi.fn();

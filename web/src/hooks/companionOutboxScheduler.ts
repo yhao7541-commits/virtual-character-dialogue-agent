@@ -578,13 +578,14 @@ export class CompanionOutboxController {
         ) {
           throw new Error("Conversation recreation returned an invalid scope");
         }
+        const callbacksAtMigration = [...this.callbacks];
         migrateRecoveryDraftsToScope(
           this.accountId,
           this.conversationId,
           nextConversationId,
           drafts.map(() => crypto.randomUUID())
         );
-        notifySafely(callbacksAtRebuild, (callbacks) =>
+        notifySafely(callbacksAtMigration, (callbacks) =>
           callbacks.onScopeMigrated?.({
             accountId: this.accountId,
             previousConversationId: this.conversationId,
