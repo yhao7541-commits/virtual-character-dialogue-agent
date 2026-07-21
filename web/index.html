@@ -9,17 +9,19 @@
     <script>
       (() => {
         const key = "companion-theme";
-        let preference = "system";
+        const preferences = ["system", "light", "dark"];
+        let theme = "light";
         try {
           const stored = localStorage.getItem(key);
-          if (["system", "light", "dark"].includes(stored)) preference = stored;
+          const preference = preferences.includes(stored) ? stored : "system";
+          theme =
+            preference === "light" || preference === "dark"
+              ? preference
+              : matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light";
         } catch {}
-        document.documentElement.dataset.theme =
-          preference === "light" || preference === "dark"
-            ? preference
-            : matchMedia("(prefers-color-scheme: dark)").matches
-              ? "dark"
-              : "light";
+        document.documentElement.dataset.theme = theme;
       })();
     </script>
     <title>星夜低语 · AI 陪伴</title>

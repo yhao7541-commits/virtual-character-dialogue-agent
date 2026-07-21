@@ -23,6 +23,17 @@ function declarations(block: string) {
   );
 }
 
+function extractRule(source: string, selectors: string[]) {
+  const selectorPattern = selectors
+    .map((selector) => selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("\\s*,\\s*");
+  const block = source.match(
+    new RegExp(`(?:^|})\\s*${selectorPattern}\\s*\\{([^}]*)\\}`),
+  )?.[1];
+  expect(block, `${selectors.join(", ")} rule`).toBeTruthy();
+  return block ?? "";
+}
+
 describe("Starry Night design token contract", () => {
   it("uses the approved fixed rem type scale", () => {
     const light = declarations(tokenBlock("light"));
@@ -82,12 +93,25 @@ describe("Starry Night design token contract", () => {
 
     expect(light["--control-border"]).toBe("oklch(0.66 0.025 275)");
     expect(dark["--control-border"]).toBe("oklch(0.50 0.035 275)");
-    expect(css).toMatch(
-      /\[data-product-shell\] input:not\(\[type="radio"\]\):not\(\[type="checkbox"\]\),[\s\S]*?border:\s*1px solid var\(--control-border\);/,
-    );
-    expect(css).toMatch(
-      /\.product-navigation-dialog__header button,[\s\S]*?\.product-mobile-bar__menu[\s\S]*?border:\s*1px solid var\(--control-border\);/,
-    );
+    expect(
+      extractRule(css, [
+        '[data-product-shell] input:not([type="radio"]):not([type="checkbox"])',
+        "[data-product-shell] textarea",
+        "[data-product-shell] select",
+      ]),
+    ).toMatch(/border:\s*1px solid var\(--control-border\);/);
+    expect(
+      extractRule(css, [
+        ".product-navigation-dialog__header button",
+        ".product-mobile-bar__menu",
+      ]),
+    ).toMatch(/border:\s*1px solid var\(--control-border\);/);
+  });
+
+  it("does not read declarations from a later rule", () => {
+    const fixture = `.target { color: red; } .later { border: 1px solid var(--control-border); }`;
+
+    expect(extractRule(fixture, [".target"])).not.toMatch(/--control-border/);
   });
 });
 

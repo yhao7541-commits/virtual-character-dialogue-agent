@@ -11,27 +11,37 @@ export interface ThemeState {
 export const THEME_STORAGE_KEY = "companion-theme";
 
 const SYSTEM_QUERY = "(prefers-color-scheme: dark)";
-const preferences = new Set<ThemePreference>(["system", "light", "dark"]);
+const preferences: readonly ThemePreference[] = ["system", "light", "dark"];
 const subscribers = new Set<() => void>();
 
-let state: ThemeState = { preference: "system", resolved: "light" };
 let mediaQuery: MediaQueryList | null = null;
 let mediaListening = false;
 let runtimeUsers = 0;
 
 function getMediaQuery() {
-  if (!mediaQuery && typeof window !== "undefined" && window.matchMedia) {
-    mediaQuery = window.matchMedia(SYSTEM_QUERY);
+  try {
+    if (!mediaQuery && typeof window !== "undefined" && window.matchMedia) {
+      mediaQuery = window.matchMedia(SYSTEM_QUERY);
+    }
+  } catch {
+    return null;
   }
   return mediaQuery;
 }
 
-function readPreference(): ThemePreference {
+function readBrowserTheme(): ThemeState {
+  if (typeof window === "undefined") {
+    return { preference: "system", resolved: "light" };
+  }
+
   try {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY) as ThemePreference | null;
-    return stored && preferences.has(stored) ? stored : "system";
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    const preference = preferences.includes(stored as ThemePreference)
+      ? (stored as ThemePreference)
+      : "system";
+    return { preference, resolved: resolveTheme(preference) };
   } catch {
-    return "system";
+    return { preference: "system", resolved: "light" };
   }
 }
 
@@ -45,6 +55,9 @@ function applyTheme(theme: ResolvedTheme) {
     document.documentElement.dataset.theme = theme;
   }
 }
+
+let state: ThemeState = readBrowserTheme();
+applyTheme(state.resolved);
 
 function publish(next: ThemeState) {
   if (next.preference === state.preference && next.resolved === state.resolved) return;
@@ -88,8 +101,7 @@ export function startThemeRuntime() {
   runtimeUsers += 1;
   if (runtimeUsers > 1) return;
 
-  const preference = readPreference();
-  publish({ preference, resolved: resolveTheme(preference) });
+  publish(readBrowserTheme());
   applyTheme(state.resolved);
   syncSystemListener();
 }

@@ -22,9 +22,11 @@ function installMatchMedia(initialDark = false) {
     dispatchEvent: vi.fn(),
   } as unknown as MediaQueryList;
 
-  vi.stubGlobal("matchMedia", vi.fn(() => media));
+  const matchMedia = vi.fn(() => media);
+  vi.stubGlobal("matchMedia", matchMedia);
 
   return {
+    matchMedia,
     media,
     listeners,
     change(nextDark: boolean) {
@@ -46,7 +48,65 @@ describe("theme store", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("bootstraps the first snapshot from an explicit stored preference", async () => {
+    const system = installMatchMedia(false);
+    localStorage.setItem("companion-theme", "dark");
+
+    const theme = await import("./themeStore");
+
+    expect(theme.getThemeState()).toEqual({ preference: "dark", resolved: "dark" });
+    expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+    expect(system.matchMedia).not.toHaveBeenCalled();
+  });
+
+  it("bootstraps the first snapshot from the live system preference", async () => {
+    installMatchMedia(true);
+    localStorage.setItem("companion-theme", "system");
+
+    const theme = await import("./themeStore");
+
+    expect(theme.getThemeState()).toEqual({ preference: "system", resolved: "dark" });
+    expect(document.documentElement).toHaveAttribute("data-theme", "dark");
+  });
+
+  it("falls back to system light when storage access throws", async () => {
+    const system = installMatchMedia(true);
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage unavailable");
+    });
+
+    const theme = await import("./themeStore");
+
+    expect(theme.getThemeState()).toEqual({ preference: "system", resolved: "light" });
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
+    expect(system.matchMedia).not.toHaveBeenCalled();
+  });
+
+  it("falls back to system light when the system query throws", async () => {
+    localStorage.setItem("companion-theme", "midnight");
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => {
+        throw new Error("media query unavailable");
+      }),
+    );
+
+    const theme = await import("./themeStore");
+
+    expect(theme.getThemeState()).toEqual({ preference: "system", resolved: "light" });
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
+  });
+
+  it("imports without browser globals using the server fallback", async () => {
+    vi.stubGlobal("window", undefined);
+
+    const theme = await import("./themeStore");
+
+    expect(theme.getThemeState()).toEqual({ preference: "system", resolved: "light" });
   });
 
   it("defaults invalid stored values to the live system theme", async () => {
@@ -138,5 +198,26 @@ describe("theme prepaint", () => {
     expect(html.indexOf("<script>")).toBeLessThan(html.indexOf('type="module"'));
     expect(matchMedia).not.toHaveBeenCalled();
     expect(dataset.theme).toBe("light");
+  });
+
+  it("falls back to system light when browser preference APIs throw", () => {
+    for (const localStorage of [
+      { getItem: () => { throw new Error("storage unavailable"); } },
+      { getItem: () => "system" },
+    ]) {
+      const dataset: Record<string, string> = {};
+      const matchMedia = vi.fn(() => {
+        throw new Error("media query unavailable");
+      });
+
+      expect(() =>
+        new Function("localStorage", "matchMedia", "document", script)(
+          localStorage,
+          matchMedia,
+          { documentElement: { dataset } },
+        ),
+      ).not.toThrow();
+      expect(dataset.theme).toBe("light");
+    }
   });
 });
