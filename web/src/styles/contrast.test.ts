@@ -54,6 +54,7 @@ function oklchToSrgb(value: string): Color {
 
 function luminance(value: string) {
   return oklchToSrgb(value)
+    .map((channel) => Math.round(channel * 255) / 255)
     .map((channel) =>
       channel <= 0.04045
         ? channel / 12.92

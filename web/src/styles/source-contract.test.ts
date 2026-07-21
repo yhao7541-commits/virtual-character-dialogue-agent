@@ -64,8 +64,8 @@ describe("Starry Night design token contract", () => {
       "--text": "oklch(0.94 0.012 275)",
       "--text-muted": "oklch(0.76 0.022 275)",
       "--line": "oklch(0.34 0.035 275)",
-      // L=0.566 is the smallest baseline reduction that clears 4.5:1 at 0.001 precision.
-      "--primary": "oklch(0.566 0.15 290)",
+      // L=0.565 is the smallest baseline reduction that clears 4.5:1 after 8-bit sRGB quantization.
+      "--primary": "oklch(0.565 0.15 290)",
       "--on-primary": "oklch(0.98 0.010 290)",
       "--presence": "oklch(0.74 0.11 180)",
       "--danger": "oklch(0.68 0.18 25)",
