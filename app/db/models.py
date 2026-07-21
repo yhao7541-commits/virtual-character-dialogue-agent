@@ -42,6 +42,7 @@ class User(Base):
         nullable=True,
     )
     support_preference: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    companion_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
     terms_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     privacy_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

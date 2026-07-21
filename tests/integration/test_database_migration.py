@@ -7,7 +7,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -211,6 +211,72 @@ def test_alembic_upgrade_downgrade_upgrade_round_trip(
 
     command.upgrade(config, "head")
     assert_product_foundation_schema(database_url)
+
+
+def test_companion_name_migration_backfills_completed_onboarding_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_url = sqlite_url(tmp_path / "companion-name.db")
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    config = alembic_config()
+    command.upgrade(config, "20260719_0002_companion_core")
+    engine = create_engine_from_url(database_url)
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO users "
+                "(id, email_normalized, password_hash, support_preference, "
+                "ai_disclosure_acknowledged_at) VALUES "
+                "('completed', 'completed@example.com', 'hash', 'listen', "
+                "'2026-07-21 00:00:00'), "
+                "('incomplete', 'incomplete@example.com', 'hash', 'listen', NULL)"
+            )
+        )
+    engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = create_engine_from_url(database_url)
+    assert "companion_name" in {
+        column["name"] for column in inspect(engine).get_columns("users")
+    }
+    with engine.connect() as connection:
+        migrated_names = dict(
+            connection.execute(
+                text("SELECT id, companion_name FROM users ORDER BY id")
+            ).all()
+        )
+    assert migrated_names == {"completed": "陪伴者", "incomplete": None}
+    engine.dispose()
+
+    command.downgrade(config, "20260719_0002_companion_core")
+    engine = create_engine_from_url(database_url)
+    assert "companion_name" not in {
+        column["name"] for column in inspect(engine).get_columns("users")
+    }
+    engine.dispose()
+
+    command.upgrade(config, "head")
+    engine = create_engine_from_url(database_url)
+    with engine.begin() as connection:
+        migrated_names = dict(
+            connection.execute(
+                text("SELECT id, companion_name FROM users ORDER BY id")
+            ).all()
+        )
+        connection.execute(
+            text(
+                "INSERT INTO users (id, email_normalized, password_hash) "
+                "VALUES ('fresh', 'fresh@example.com', 'hash')"
+            )
+        )
+        fresh_name = connection.execute(
+            text("SELECT companion_name FROM users WHERE id = 'fresh'")
+        ).scalar_one()
+    assert migrated_names == {"completed": "陪伴者", "incomplete": None}
+    assert fresh_name is None
+    engine.dispose()
 
 
 def test_alembic_upgrade_accepts_percent_encoded_database_url(

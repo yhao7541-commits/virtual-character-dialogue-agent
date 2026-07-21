@@ -1,0 +1,79 @@
+[
+  {
+    "description": "trims an ASCII name",
+    "category": "ascii",
+    "input": "  Luna  ",
+    "normalized": "Luna",
+    "error": null
+  },
+  {
+    "description": "accepts a Chinese name",
+    "category": "chinese",
+    "input": " 晚星 ",
+    "normalized": "晚星",
+    "error": null
+  },
+  {
+    "description": "counts an ordinary emoji as one code point",
+    "category": "emoji",
+    "input": "🌙",
+    "normalized": "🌙",
+    "error": null
+  },
+  {
+    "description": "normalizes combining characters with NFKC",
+    "category": "combining",
+    "input": " é ",
+    "normalized": "é",
+    "error": null
+  },
+  {
+    "description": "rejects a ZWJ emoji sequence",
+    "category": "zwj",
+    "input": "👩‍💻",
+    "normalized": "👩‍💻",
+    "error": "角色名字不能包含控制或不可见字符"
+  },
+  {
+    "description": "normalizes full-width characters with NFKC",
+    "category": "full_width",
+    "input": " Ｌｕｎａ１２ ",
+    "normalized": "Luna12",
+    "error": null
+  },
+  {
+    "description": "rejects an embedded control character",
+    "category": "control",
+    "input": "晚\n星",
+    "normalized": "晚\n星",
+    "error": "角色名字不能包含控制或不可见字符"
+  },
+  {
+    "description": "rejects an invisible format character",
+    "category": "invisible",
+    "input": "​晚星",
+    "normalized": "​晚星",
+    "error": "角色名字不能包含控制或不可见字符"
+  },
+  {
+    "description": "rejects blank input after trimming",
+    "category": "blank",
+    "input": " \t ",
+    "normalized": "",
+    "error": "请输入角色名字"
+  },
+  {
+    "description": "accepts exactly twenty code points",
+    "category": "boundary",
+    "input": "星星星星星星星星星星星星星星星星星星星星",
+    "normalized": "星星星星星星星星星星星星星星星星星星星星",
+    "error": null
+  },
+  {
+    "description": "rejects twenty-one code points",
+    "category": "boundary",
+    "input": "星星星星星星星星星星星星星星星星星星星星星",
+    "normalized": "星星星星星星星星星星星星星星星星星星星星星",
+    "error": "角色名字不能超过 20 个字符"
+  }
+]
