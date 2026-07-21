@@ -90,6 +90,24 @@ def test_character_profiles_include_safety_boundaries() -> None:
         assert "危险建议" in boundaries
 
 
+def test_production_companion_profile_is_generic_and_non_personal() -> None:
+    profile = json.loads(
+        (PROFILE_DIR / "character_001.json").read_text(encoding="utf-8")
+    )
+    body = "\n".join(str(value) for value in profile.values())
+
+    assert profile["id"] == "character_001"
+    assert profile["name"] == "AI陪伴者"
+    assert all(
+        term not in body
+        for term in {"云翎", "北境边城", "原创旅者", "地方传闻", "旧地图"}
+    )
+    assert "心理医生" in profile["boundaries"]
+    assert "紧急服务" in profile["boundaries"]
+    assert "情感依赖" in profile["boundaries"]
+    assert "排他" in profile["boundaries"]
+
+
 def load_profiles() -> list[dict[str, Any]]:
     return [
         json.loads(path.read_text(encoding="utf-8"))

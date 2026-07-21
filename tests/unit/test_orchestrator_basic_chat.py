@@ -302,7 +302,7 @@ def test_agent_orchestrator_chat_returns_chat_response_shape_and_runs_memory_ext
 
 
 def test_agent_orchestrator_includes_character_prompt_before_llm_call() -> None:
-    llm_client = CountingLLMClient(reply="我是云翎。")
+    llm_client = CountingLLMClient(reply="我是AI陪伴者。")
     orchestrator = AgentOrchestrator(
         llm_client=llm_client,
         settings=Settings(rag_provider="existing"),
@@ -319,10 +319,10 @@ def test_agent_orchestrator_includes_character_prompt_before_llm_call() -> None:
     )
 
     messages = llm_client.seen_messages[0]
-    assert result["reply"] == "我是云翎。"
+    assert result["reply"] == "我是AI陪伴者。"
     assert isinstance(messages[0], SystemMessage)
     assert "【角色设定】" in messages[0].content
-    assert "名称：云翎" in messages[0].content
+    assert "名称：AI陪伴者" in messages[0].content
     assert messages[-1] == HumanMessage(content="你是谁")
 
 

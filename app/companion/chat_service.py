@@ -439,6 +439,8 @@ class ChatService:
         message: str,
     ) -> CompanionTurnContext:
         with self._session_factory() as session:
+            user = self._valid_user(session, user_id)
+            companion_name = normalize_companion_name(user.companion_name or "")
             history_rows = list(
                 session.scalars(
                     select(Message)
@@ -506,6 +508,7 @@ class ChatService:
         )
         return CompanionTurnContext(
             persona=self._persona,
+            companion_name=companion_name,
             mode=mode,
             history=history,
             memories=memories,

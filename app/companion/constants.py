@@ -9,7 +9,7 @@ from pathlib import Path
 from app.characters.character_manager import CharacterManager
 
 COMPANION_ID = "character_001"
-COMPANION_DISPLAY_NAME = "云翎"
+COMPANION_DISPLAY_NAME = "AI陪伴者"
 COMPANION_PROFILE_SOURCE = "app/characters/profiles/character_001.json"
 
 
