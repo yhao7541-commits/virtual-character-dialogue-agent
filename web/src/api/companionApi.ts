@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  ChatReconciliation,
   CompanionChatRequest,
   CompanionChatResponse,
   CompanionProfileRequest,
@@ -50,6 +51,19 @@ export function sendCompanionChat(
     method: "POST",
     body: JSON.stringify(payload)
   });
+}
+
+export function reconcileCompanionChat(
+  requestId: string,
+  payload: CompanionChatRequest
+): Promise<ChatReconciliation> {
+  return apiRequest(
+    `/api/v1/chat-requests/${encodeURIComponent(requestId)}/reconcile`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }
+  );
 }
 
 export function updateCompanionProfile(

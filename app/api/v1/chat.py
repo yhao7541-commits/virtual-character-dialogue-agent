@@ -1,10 +1,16 @@
 from __future__ import annotations
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.v1.schemas import (
+    ChatReconciliationFailed,
+    ChatReconciliationInProgress,
+    ChatReconciliationNotFound,
+    ChatReconciliationResponse,
+    ChatReconciliationSucceeded,
     CompanionChatRequest,
     CompanionChatResponse,
     MemoryProposalResponse,
@@ -59,6 +65,57 @@ async def chat(
         )
     except Exception as exc:
         raise _http_error(exc) from None
+    return _chat_response(result)
+
+
+@router.post(
+    "/chat-requests/{request_id}/reconcile",
+    response_model=ChatReconciliationResponse,
+)
+async def reconcile_chat_request(
+    request_id: UUID,
+    payload: CompanionChatRequest,
+    account: Annotated[AuthenticatedAccount, Depends(require_account)],
+    service: Annotated[ChatService, Depends(get_chat_service)],
+) -> ChatReconciliationResponse:
+    if request_id != payload.request_id:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="request_id_conflict",
+        )
+    try:
+        reconciliation = await service.reconcile(
+            user_id=account.user.id,
+            conversation_id=str(payload.conversation_id),
+            request_id=str(request_id),
+            message=payload.message,
+            support_mode=payload.support_mode,
+            follow_up_memory_id=(
+                str(payload.follow_up_memory_id)
+                if payload.follow_up_memory_id is not None
+                else None
+            ),
+        )
+    except Exception as exc:
+        raise _http_error(exc) from None
+    if reconciliation.status == "not_found":
+        return ChatReconciliationNotFound()
+    if reconciliation.status == "in_progress":
+        assert reconciliation.retry_after_seconds is not None
+        return ChatReconciliationInProgress(
+            retry_after_seconds=reconciliation.retry_after_seconds
+        )
+    if reconciliation.status == "failed":
+        return ChatReconciliationFailed(
+            failure_code=reconciliation.failure_code or "request_failed"
+        )
+    assert reconciliation.result is not None
+    return ChatReconciliationSucceeded(
+        result=_chat_response(reconciliation.result)
+    )
+
+
+def _chat_response(result) -> CompanionChatResponse:
     return CompanionChatResponse(
         request_id=result.request_id,
         conversation_id=result.conversation_id,

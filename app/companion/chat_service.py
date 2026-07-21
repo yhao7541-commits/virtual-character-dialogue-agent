@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 from langchain_core.messages import BaseMessage
@@ -128,6 +129,14 @@ class ChatResult:
     memory_proposals: list[MemoryProposalSnapshot]
 
 
+@dataclass(frozen=True)
+class ChatReconciliation:
+    status: Literal["not_found", "in_progress", "failed", "succeeded"]
+    retry_after_seconds: int | None = None
+    failure_code: str | None = None
+    result: ChatResult | None = None
+
+
 class ChatService:
     def __init__(
         self,
@@ -236,6 +245,7 @@ class ChatService:
                 "persistence_failed",
             )
             raise ChatRequestFailed("persistence_failed") from None
+
         if isinstance(preference, ChatResult):
             return preference
 
@@ -333,6 +343,44 @@ class ChatService:
             )
             raise ChatRequestFailed("persistence_failed") from None
 
+    async def reconcile(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        request_id: str,
+        message: str,
+        support_mode: str | None = None,
+        follow_up_memory_id: str | None = None,
+    ) -> ChatReconciliation:
+        conversation_id = _uuid(conversation_id)
+        request_id = _uuid(request_id)
+        follow_up_memory_id = (
+            _uuid(follow_up_memory_id)
+            if follow_up_memory_id is not None
+            else None
+        )
+        message = _message(message)
+        if support_mode not in {None, "listen", "comfort", "problem_solve"}:
+            raise ValueError("invalid support_mode")
+        fingerprint = self.request_fingerprint(
+            conversation_id,
+            message,
+            support_mode,
+            follow_up_memory_id,
+        )
+        try:
+            return await asyncio.to_thread(
+                self._reconcile_request,
+                user_id,
+                conversation_id,
+                request_id,
+                fingerprint,
+                self._clock(),
+            )
+        except DBAPIError:
+            raise ChatRequestFailed("persistence_failed") from None
+
     def _start_request(
         self,
         *,
@@ -351,7 +399,13 @@ class ChatService:
                 )
             ).scalar_one_or_none()
         if existing is not None:
-            return self._replay_or_raise(user_id, request_id, fingerprint, now)
+            return self._replay_or_raise(
+                user_id,
+                conversation_id,
+                request_id,
+                fingerprint,
+                now,
+            )
 
         try:
             with self._session_factory.begin() as session:
@@ -382,53 +436,113 @@ class ChatService:
                 ).scalar_one_or_none()
             if existing is None:
                 raise ChatRequestFailed("persistence_failed") from None
-            return self._replay_or_raise(user_id, request_id, fingerprint, now)
+            return self._replay_or_raise(
+                user_id,
+                conversation_id,
+                request_id,
+                fingerprint,
+                now,
+            )
 
     def _replay_or_raise(
         self,
         user_id: str,
+        conversation_id: str,
         request_id: str,
         fingerprint: str,
         now,
     ) -> ChatResult:
-        with self._session_factory() as session:
-            request = session.execute(
-                select(ChatRequest).where(
-                    ChatRequest.user_id == user_id,
-                    ChatRequest.request_id == request_id,
-                )
-            ).scalar_one()
-            if request.request_fingerprint != fingerprint:
-                raise ChatRequestConflict("request_id_conflict")
-            if request.status == "succeeded":
-                return self._result_from_request(session, request)
-            if request.status == "failed":
-                raise ChatRequestFailed(request.failure_code or "request_failed")
-            cutoff = now - timedelta(seconds=self._timeout_seconds)
-            stale = request.created_at <= cutoff
-
-        if not stale:
+        reconciliation = self._reconcile_request(
+            user_id,
+            conversation_id,
+            request_id,
+            fingerprint,
+            now,
+        )
+        if reconciliation.status == "succeeded":
+            assert reconciliation.result is not None
+            return reconciliation.result
+        if reconciliation.status == "failed":
+            raise ChatRequestFailed(reconciliation.failure_code or "request_failed")
+        if reconciliation.status == "in_progress":
             raise ChatRequestInProgress("request_in_progress")
-        with self._session_factory.begin() as session:
-            claimed = session.execute(
-                update(ChatRequest)
-                .where(
-                    ChatRequest.user_id == user_id,
-                    ChatRequest.request_id == request_id,
-                    ChatRequest.request_fingerprint == fingerprint,
-                    ChatRequest.status == "in_progress",
-                    ChatRequest.created_at <= cutoff,
+        raise ChatRequestFailed("persistence_failed")
+
+    def _reconcile_request(
+        self,
+        user_id: str,
+        conversation_id: str,
+        request_id: str,
+        fingerprint: str,
+        now: datetime,
+    ) -> ChatReconciliation:
+        while True:
+            with self._session_factory() as session:
+                request = session.execute(
+                    select(ChatRequest).where(
+                        ChatRequest.user_id == user_id,
+                        ChatRequest.request_id == request_id,
+                    )
+                ).scalar_one_or_none()
+                if request is None:
+                    conversation_exists = session.execute(
+                        select(Conversation.id).where(
+                            Conversation.id == conversation_id,
+                            Conversation.user_id == user_id,
+                            Conversation.companion_id == COMPANION_ID,
+                        )
+                    ).scalar_one_or_none()
+                    if conversation_exists is None:
+                        raise ConversationNotFound("conversation_not_found")
+                    return ChatReconciliation(status="not_found")
+                if request.request_fingerprint != fingerprint:
+                    raise ChatRequestConflict("request_id_conflict")
+                if request.status == "succeeded":
+                    return ChatReconciliation(
+                        status="succeeded",
+                        result=self._result_from_request(session, request),
+                    )
+                if request.status == "failed":
+                    return ChatReconciliation(
+                        status="failed",
+                        failure_code=request.failure_code or "request_failed",
+                    )
+                deadline = request.created_at + timedelta(
+                    seconds=self._timeout_seconds
                 )
-                .values(
+                remaining = (deadline - now).total_seconds()
+
+            if remaining > 0:
+                return ChatReconciliation(
+                    status="in_progress",
+                    retry_after_seconds=min(
+                        max(1, self._timeout_seconds),
+                        max(1, math.ceil(remaining)),
+                    ),
+                )
+            cutoff = now - timedelta(seconds=self._timeout_seconds)
+            with self._session_factory.begin() as session:
+                claimed = session.execute(
+                    update(ChatRequest)
+                    .where(
+                        ChatRequest.user_id == user_id,
+                        ChatRequest.request_id == request_id,
+                        ChatRequest.request_fingerprint == fingerprint,
+                        ChatRequest.status == "in_progress",
+                        ChatRequest.created_at <= cutoff,
+                    )
+                    .values(
+                        status="failed",
+                        failure_code="request_abandoned",
+                        resolved_at=now,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+            if claimed.rowcount == 1:
+                return ChatReconciliation(
                     status="failed",
                     failure_code="request_abandoned",
-                    resolved_at=now,
                 )
-                .execution_options(synchronize_session=False)
-            )
-        if claimed.rowcount == 1:
-            raise ChatRequestFailed("request_abandoned")
-        return self._replay_or_raise(user_id, request_id, fingerprint, now)
 
     def _load_context(
         self,

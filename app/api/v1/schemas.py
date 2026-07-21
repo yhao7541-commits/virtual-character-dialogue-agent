@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
@@ -232,6 +232,34 @@ class CompanionChatResponse(APIModel):
     user_message: MessageResponse
     assistant_message: MessageResponse
     memory_proposals: list[MemoryProposalResponse]
+
+
+class ChatReconciliationNotFound(APIModel):
+    status: Literal["not_found"] = "not_found"
+
+
+class ChatReconciliationInProgress(APIModel):
+    status: Literal["in_progress"] = "in_progress"
+    retry_after_seconds: int = Field(ge=1)
+
+
+class ChatReconciliationFailed(APIModel):
+    status: Literal["failed"] = "failed"
+    failure_code: str
+
+
+class ChatReconciliationSucceeded(APIModel):
+    status: Literal["succeeded"] = "succeeded"
+    result: CompanionChatResponse
+
+
+ChatReconciliationResponse = Annotated[
+    ChatReconciliationNotFound
+    | ChatReconciliationInProgress
+    | ChatReconciliationFailed
+    | ChatReconciliationSucceeded,
+    Field(discriminator="status"),
+]
 
 
 class MemoryResponse(APIModel):

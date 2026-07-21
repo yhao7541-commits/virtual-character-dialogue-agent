@@ -156,6 +156,106 @@ def run_chat(instance, user, conversation, request_id="00000000-0000-0000-0000-0
     )
 
 
+def run_reconcile(
+    instance,
+    user,
+    conversation,
+    request_id="00000000-0000-0000-0000-000000000001",
+    **values,
+):
+    return asyncio.run(
+        instance.reconcile(
+            user_id=user.id,
+            conversation_id=conversation.id,
+            request_id=request_id,
+            message=values.pop("message", "  I feel tired  "),
+            **values,
+        )
+    )
+
+
+def test_reconcile_missing_request_is_read_only(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, classifier, generator, extractor = service(session_factory)
+
+    result = run_reconcile(
+        instance,
+        user,
+        conversation,
+        follow_up_memory_id=str(uuid4()),
+    )
+
+    assert result.status == "not_found"
+    assert classifier.calls == []
+    assert generator.calls == []
+    assert extractor.calls == []
+    with session_factory() as session:
+        assert session.scalar(select(func.count()).select_from(ChatRequest)) == 0
+
+
+def test_reconcile_success_and_conflict_do_not_regenerate(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, extractor = service(session_factory)
+    first = run_chat(instance, user, conversation)
+
+    result = run_reconcile(instance, user, conversation)
+
+    assert result.status == "succeeded"
+    assert result.result == first
+    assert len(generator.calls) == 1
+    assert len(extractor.calls) == 1
+    with pytest.raises(ChatRequestConflict, match="^request_id_conflict$"):
+        run_reconcile(instance, user, conversation, message="different")
+
+
+def test_reconcile_fresh_and_stale_in_progress(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, extractor = service(session_factory, timeout=300)
+    fingerprint = instance.request_fingerprint(
+        conversation.id, "I feel tired", None, None
+    )
+    with session_factory.begin() as session:
+        session.add(
+            ChatRequest(
+                user_id=user.id,
+                request_id="00000000-0000-0000-0000-000000000001",
+                request_fingerprint=fingerprint,
+                conversation_id=conversation.id,
+                support_mode_source="error_fallback",
+                status="in_progress",
+                created_at=NOW - timedelta(seconds=299),
+            )
+        )
+
+    fresh = run_reconcile(instance, user, conversation)
+
+    assert fresh.status == "in_progress"
+    assert fresh.retry_after_seconds == 1
+    with session_factory.begin() as session:
+        session.scalar(select(ChatRequest)).created_at = NOW - timedelta(seconds=300)
+    stale = run_reconcile(instance, user, conversation)
+    assert stale.status == "failed"
+    assert stale.failure_code == "request_abandoned"
+    assert generator.calls == []
+    assert extractor.calls == []
+
+
+def test_reconcile_failed_request_returns_stored_code(session_factory) -> None:
+    user, conversation = seed(session_factory)
+    instance, _, generator, _ = service(
+        session_factory,
+        generator=RecordingGenerator(RuntimeError("provider down")),
+    )
+    with pytest.raises(ChatRequestFailed, match="^reply_provider_failed$"):
+        run_chat(instance, user, conversation)
+
+    result = run_reconcile(instance, user, conversation)
+
+    assert result.status == "failed"
+    assert result.failure_code == "reply_provider_failed"
+    assert len(generator.calls) == 1
+
+
 def test_success_is_atomic_and_replay_does_not_regenerate(session_factory) -> None:
     user, conversation = seed(session_factory)
     instance, classifier, generator, extractor = service(session_factory)

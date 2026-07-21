@@ -228,6 +228,12 @@ export type CompanionChatResponse = {
   memory_proposals: MemoryProposal[];
 };
 
+export type ChatReconciliation =
+  | { status: "not_found" }
+  | { status: "in_progress"; retry_after_seconds: number }
+  | { status: "failed"; failure_code: string }
+  | { status: "succeeded"; result: CompanionChatResponse };
+
 export type FollowUpStatus =
   | "none"
   | "pending"
