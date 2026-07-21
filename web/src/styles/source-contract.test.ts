@@ -1,0 +1,121 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const css = readFileSync(resolve(process.cwd(), "src/styles.css"), "utf8");
+
+function tokenBlock(theme: "light" | "dark") {
+  const selector =
+    theme === "light"
+      ? /:root,\s*:root\[data-theme="light"\]\s*\{([^}]+)\}/
+      : /:root\[data-theme="dark"\]\s*\{([^}]+)\}/;
+  const block = css.match(selector)?.[1];
+  expect(block, `${theme} theme token block`).toBeTruthy();
+  return block ?? "";
+}
+
+function declarations(block: string) {
+  return Object.fromEntries(
+    [...block.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(([, name, value]) => [
+      name,
+      value.trim(),
+    ]),
+  );
+}
+
+describe("Starry Night design token contract", () => {
+  it("uses the approved fixed rem type scale", () => {
+    const light = declarations(tokenBlock("light"));
+
+    expect(light).toMatchObject({
+      "--font-12": "0.75rem",
+      "--font-14": "0.875rem",
+      "--font-16": "1rem",
+      "--font-18": "1.125rem",
+      "--font-22": "1.375rem",
+      "--font-28": "1.75rem",
+    });
+  });
+
+  it("keeps the approved semantic OKLCH baselines", () => {
+    const light = declarations(tokenBlock("light"));
+    const dark = declarations(tokenBlock("dark"));
+
+    expect(light).toMatchObject({
+      "--bg": "oklch(0.97 0.012 275)",
+      "--surface-1": "oklch(0.995 0.005 275)",
+      "--surface-2": "oklch(0.94 0.018 275)",
+      "--text": "oklch(0.25 0.035 275)",
+      "--text-muted": "oklch(0.44 0.030 275)",
+      "--line": "oklch(0.84 0.025 275)",
+      "--primary": "oklch(0.52 0.17 290)",
+      "--on-primary": "oklch(0.98 0.010 290)",
+      "--presence": "oklch(0.47 0.10 180)",
+      "--danger": "oklch(0.52 0.19 25)",
+      "--danger-surface": "oklch(0.94 0.035 25)",
+      "--warning": "oklch(0.44 0.12 75)",
+      "--warning-surface": "oklch(0.94 0.040 85)",
+      "--focus-ring": "oklch(0.45 0.13 190)",
+    });
+    expect(dark).toMatchObject({
+      "--bg": "oklch(0.16 0.035 275)",
+      "--surface-1": "oklch(0.20 0.038 275)",
+      "--surface-2": "oklch(0.24 0.036 275)",
+      "--text": "oklch(0.94 0.012 275)",
+      "--text-muted": "oklch(0.76 0.022 275)",
+      "--line": "oklch(0.34 0.035 275)",
+      // L=0.566 is the smallest baseline reduction that clears 4.5:1 at 0.001 precision.
+      "--primary": "oklch(0.566 0.15 290)",
+      "--on-primary": "oklch(0.98 0.010 290)",
+      "--presence": "oklch(0.74 0.11 180)",
+      "--danger": "oklch(0.68 0.18 25)",
+      "--danger-surface": "oklch(0.26 0.060 25)",
+      "--warning": "oklch(0.82 0.12 80)",
+      "--warning-surface": "oklch(0.26 0.050 80)",
+      "--focus-ring": "oklch(0.82 0.13 190)",
+    });
+  });
+
+  it("separates high-contrast control borders from subtle dividing lines", () => {
+    const light = declarations(tokenBlock("light"));
+    const dark = declarations(tokenBlock("dark"));
+
+    expect(light["--control-border"]).toBe("oklch(0.66 0.025 275)");
+    expect(dark["--control-border"]).toBe("oklch(0.50 0.035 275)");
+    expect(css).toMatch(
+      /\[data-product-shell\] input:not\(\[type="radio"\]\):not\(\[type="checkbox"\]\),[\s\S]*?border:\s*1px solid var\(--control-border\);/,
+    );
+    expect(css).toMatch(
+      /\.product-navigation-dialog__header button,[\s\S]*?\.product-mobile-bar__menu[\s\S]*?border:\s*1px solid var\(--control-border\);/,
+    );
+  });
+});
+
+describe("Starry Night CSS isolation", () => {
+  it("scopes native color schemes and new control rules to the product shell", () => {
+    for (const theme of ["light", "dark"] as const) {
+      expect(tokenBlock(theme)).not.toMatch(/(?:^|\n)\s*color-scheme\s*:/);
+    }
+
+    expect(css).toMatch(
+      /html:has\(\[data-product-shell\]\)\s*\{[^}]*color-scheme:\s*light;/,
+    );
+    expect(css).toMatch(
+      /html\[data-theme="dark"\]:has\(\[data-product-shell\]\)\s*\{[^}]*color-scheme:\s*dark;/,
+    );
+
+    const foundation = css.split("/* Starry Night product foundation.")[1] ?? "";
+    expect(foundation).not.toMatch(/(^|\})\s*(?:button|input|textarea|select)\b/m);
+  });
+
+  it("limits reduced-motion overrides to the product shell subtree", () => {
+    const reducedMotion = css.match(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]+)\}\s*$/,
+    )?.[1];
+    expect(reducedMotion).toBeTruthy();
+    expect(reducedMotion).not.toMatch(/(^|,)\s*\*(?=,|\s*\{|::)/m);
+    expect(reducedMotion).toContain("[data-product-shell] *");
+    expect(reducedMotion).toContain("[data-product-shell]::before");
+    expect(reducedMotion).toContain("[data-product-shell] *::after");
+  });
+});

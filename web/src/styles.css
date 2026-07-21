@@ -1,32 +1,32 @@
 :root,
 :root[data-theme="light"] {
-  --bg: oklch(0.965 0.012 275);
-  --surface-1: oklch(0.99 0.006 275);
-  --surface-2: oklch(0.925 0.022 275);
-  --text: oklch(0.24 0.03 275);
-  --text-muted: oklch(0.43 0.03 275);
-  --line: oklch(0.6 0.028 275);
-  --primary: oklch(0.48 0.18 290);
-  --on-primary: oklch(0.99 0.006 275);
-  --presence: oklch(0.45 0.1 165);
-  --danger: oklch(0.45 0.15 25);
-  --danger-surface: oklch(0.95 0.035 25);
-  --warning: oklch(0.4 0.1 75);
-  --warning-surface: oklch(0.95 0.05 75);
-  --focus-ring: oklch(0.5 0.14 245);
-  --font-12: 12px;
-  --font-14: 14px;
-  --font-16: 16px;
-  --font-18: 18px;
-  --font-22: 22px;
-  --font-28: 28px;
+  --bg: oklch(0.97 0.012 275);
+  --surface-1: oklch(0.995 0.005 275);
+  --surface-2: oklch(0.94 0.018 275);
+  --text: oklch(0.25 0.035 275);
+  --text-muted: oklch(0.44 0.030 275);
+  --line: oklch(0.84 0.025 275);
+  --control-border: oklch(0.66 0.025 275);
+  --primary: oklch(0.52 0.17 290);
+  --on-primary: oklch(0.98 0.010 290);
+  --presence: oklch(0.47 0.10 180);
+  --danger: oklch(0.52 0.19 25);
+  --danger-surface: oklch(0.94 0.035 25);
+  --warning: oklch(0.44 0.12 75);
+  --warning-surface: oklch(0.94 0.040 85);
+  --focus-ring: oklch(0.45 0.13 190);
+  --font-12: 0.75rem;
+  --font-14: 0.875rem;
+  --font-16: 1rem;
+  --font-18: 1.125rem;
+  --font-22: 1.375rem;
+  --font-28: 1.75rem;
   --radius-sm: 0.75rem;
   --radius-md: 1rem;
   --z-navigation: 20;
   --z-dialog: 40;
   --z-focus: 60;
 
-  color-scheme: light;
   color: #071422;
   background: #f4f8fb;
   font-family:
@@ -36,21 +36,29 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: oklch(0.15 0.025 275);
-  --surface-1: oklch(0.2 0.03 275);
-  --surface-2: oklch(0.25 0.035 275);
-  --text: oklch(0.93 0.015 275);
-  --text-muted: oklch(0.74 0.025 275);
-  --line: oklch(0.5 0.035 275);
-  --primary: oklch(0.68 0.18 290);
-  --on-primary: oklch(0.14 0.025 275);
-  --presence: oklch(0.75 0.13 165);
-  --danger: oklch(0.78 0.13 25);
-  --danger-surface: oklch(0.25 0.07 25);
-  --warning: oklch(0.84 0.12 80);
-  --warning-surface: oklch(0.26 0.05 80);
-  --focus-ring: oklch(0.76 0.12 245);
+  --bg: oklch(0.16 0.035 275);
+  --surface-1: oklch(0.20 0.038 275);
+  --surface-2: oklch(0.24 0.036 275);
+  --text: oklch(0.94 0.012 275);
+  --text-muted: oklch(0.76 0.022 275);
+  --line: oklch(0.34 0.035 275);
+  --control-border: oklch(0.50 0.035 275);
+  /* L=0.566 is the smallest 0.001-step reduction that keeps light text at 4.5:1. */
+  --primary: oklch(0.566 0.15 290);
+  --on-primary: oklch(0.98 0.010 290);
+  --presence: oklch(0.74 0.11 180);
+  --danger: oklch(0.68 0.18 25);
+  --danger-surface: oklch(0.26 0.060 25);
+  --warning: oklch(0.82 0.12 80);
+  --warning-surface: oklch(0.26 0.050 80);
+  --focus-ring: oklch(0.82 0.13 190);
+}
 
+html:has([data-product-shell]) {
+  color-scheme: light;
+}
+
+html[data-theme="dark"]:has([data-product-shell]) {
   color-scheme: dark;
 }
 
@@ -2590,7 +2598,7 @@ body:has([data-product-shell]) {
 .theme-control label:has(input:checked) {
   color: var(--text);
   background: var(--surface-1);
-  border-color: var(--line);
+  border-color: var(--control-border);
 }
 
 .theme-control input {
@@ -2670,7 +2678,7 @@ body:has([data-product-shell]) {
   padding: 0;
   color: var(--text);
   background: var(--surface-2);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
@@ -2717,7 +2725,7 @@ body:has([data-product-shell]) {
   min-height: 2.75rem;
   color: var(--text);
   background: var(--surface-1);
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
 }
 
@@ -2742,7 +2750,7 @@ body:has([data-product-shell]) {
 [data-product-shell] select[aria-busy="true"] {
   color: var(--text-muted);
   background: var(--surface-2);
-  border-color: var(--line);
+  border-color: var(--control-border);
   cursor: not-allowed;
   filter: none;
   box-shadow: none;
@@ -2846,9 +2854,12 @@ body:has([data-product-shell]) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  [data-product-shell],
+  [data-product-shell] *,
+  [data-product-shell]::before,
+  [data-product-shell]::after,
+  [data-product-shell] *::before,
+  [data-product-shell] *::after {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;

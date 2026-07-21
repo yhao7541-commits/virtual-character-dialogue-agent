@@ -90,6 +90,8 @@ describe.each(["light", "dark"] as const)("%s theme contrast", (theme) => {
   );
 
   it("keeps control boundaries visible against the primary surface", () => {
-    expect(contrast(tokens["--line"], tokens["--surface-1"])).toBeGreaterThanOrEqual(3);
+    expect(contrast(tokens["--control-border"], tokens["--surface-1"])).toBeGreaterThanOrEqual(
+      3,
+    );
   });
 });
