@@ -96,4 +96,10 @@ describe.each(["light", "dark"] as const)("%s theme contrast", (theme) => {
       3,
     );
   });
+
+  it("keeps the rendered companion name on the theme text token", () => {
+    const heading = css.match(/\.companion-name-heading h1\s*\{([^}]+)\}/)?.[1];
+    expect(heading).toContain("color: var(--text)");
+    expect(contrast(tokens["--text"], tokens["--surface-1"])).toBeGreaterThanOrEqual(4.5);
+  });
 });

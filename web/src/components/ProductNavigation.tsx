@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 
 import { ThemeControl } from "./ThemeControl";
 
@@ -44,6 +44,35 @@ export function ProductNavigation({ currentItem, onNavigate }: ProductNavigation
     if (mobile) closeMenu();
   }
 
+  function keepDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
+    if (event.key !== "Tab") return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const candidates = [...dialog.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
+    )];
+    const focusable = candidates.filter((element) => {
+      if (!(element instanceof HTMLInputElement) || element.type !== "radio") return true;
+      const group = candidates.filter(
+        (candidate): candidate is HTMLInputElement =>
+          candidate instanceof HTMLInputElement &&
+          candidate.type === "radio" &&
+          candidate.name === element.name,
+      );
+      return element.checked || (!group.some((radio) => radio.checked) && group[0] === element);
+    });
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (!first || !last) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   return (
     <>
       <aside className="product-navigation" aria-label="产品导航">
@@ -79,6 +108,7 @@ export function ProductNavigation({ currentItem, onNavigate }: ProductNavigation
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") closeMenu();
+          else keepDialogFocus(event);
         }}
         ref={dialogRef}
       >

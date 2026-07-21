@@ -27,3 +27,6 @@ web/dist/
 /web/vite.config.js
 /web/vite.config.d.ts
 .worktrees/
+/artifacts/visual-qa/**
+!/artifacts/visual-qa/.gitkeep
+/artifacts/harness/companion-experience-upgrade.json

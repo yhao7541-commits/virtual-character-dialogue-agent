@@ -253,21 +253,21 @@ Run: `npm test -- --run && npm run build`; expected PASS.
 - Create: `artifacts/visual-qa/.gitkeep`
 - Update: `docs/superpowers/plans/2026-07-21-companion-experience-upgrade.md` checkbox status
 
-- [ ] **Step 1: Run backend quality gates**
+- [x] **Step 1: Run backend quality gates**
 
 Run serially: `.\.venv\Scripts\python.exe -m pytest -q`; then `.\.venv\Scripts\python.exe -m ruff check app harness tests alembic`; then `.\.venv\Scripts\python.exe -c "from pathlib import Path; from harness.runners.run_all import run_all; run_all(report_path=Path('artifacts/harness/companion-experience-upgrade.json'))"`.
 Expected: Pytest/Ruff full PASS; Harness failures are exactly `memory:memory_001`, `rag:rag_001`, `skill_routing:skill_001`, `skill_routing:skill_002` and no others.
 
-- [ ] **Step 2: Run frontend quality gates**
+- [x] **Step 2: Run frontend quality gates**
 
 Working directory: `web`. Run: `npm test -- --run`; then `npm run build`.
 Expected: Vitest, TypeScript and Vite build all PASS.
 
-- [ ] **Step 3: Run migration roundtrip**
+- [x] **Step 3: Run migration roundtrip**
 
 Use the named integration test as the executable migration proof: `.\.venv\Scripts\python.exe -m pytest tests\integration\test_database_migration.py -q`. The test must create a temporary `DATABASE_URL`, upgrade only to `20260719_0002`, seed one completed and one incomplete user, upgrade to head and assert `陪伴者`/`NULL`, downgrade to `20260719_0002` and assert the column is absent, re-upgrade and assert the same backfill semantics, then insert a fresh un-onboarded user and assert `NULL`.
 
-- [ ] **Step 4: Perform visual/accessibility QA**
+- [x] **Step 4: Perform visual/accessibility QA**
 
 Start FastAPI and Vite locally with deterministic fixture data. From `web`, run `npx playwright install chromium` for the dependency already locked in Task 1, then run `node scripts/capture-product-matrix.mjs`; the script must produce repeatable PNGs below the repository-root `artifacts/visual-qa/<viewport>/<theme>/<state>.png` for light/dark at 390x844, 768x1024 and 1440x900 across auth, onboarding, empty, waiting, queued, failed, rename, memory and follow-up states. The script uses Playwright `page.route('**/api/v1/**', ...)` to fulfill deterministic auth/user/conversation/message/memory/follow-up/chat/reconciliation fixtures, seeds the existing auth storage contract before navigation, and selects visual state through intercepted responses plus user interactions—no production test-only endpoint. Resolve output with `path.resolve(import.meta.dirname, '../../artifacts/visual-qa', ...)`. Inspect the matrix and verify keyboard focus, dialog focus containment/return, long names/messages, safe areas, reduced motion and no theme flash.
 

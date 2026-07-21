@@ -46,6 +46,28 @@ it("opens the mobile dialog and returns focus after close or Escape", async () =
   expect(trigger).toHaveFocus();
 });
 
+it("keeps Tab focus inside the open mobile dialog", async () => {
+  const user = userEvent.setup();
+  render(<ProductNavigation currentItem="companion" onNavigate={vi.fn()} />);
+  const trigger = screen.getByRole("button", { name: "打开导航菜单" });
+  const dialog = screen.getByRole("dialog", { hidden: true });
+
+  await user.click(trigger);
+  const first = within(dialog).getByRole("button", { name: "关闭导航菜单" });
+  const last = within(dialog).getAllByRole("radio").find((radio) =>
+    (radio as HTMLInputElement).checked
+  );
+  expect(last).toBeDefined();
+
+  last!.focus();
+  fireEvent.keyDown(dialog, { key: "Tab" });
+  expect(first).toHaveFocus();
+
+  first.focus();
+  fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+  expect(last).toHaveFocus();
+});
+
 it("offers all three theme preferences in desktop and mobile contexts", () => {
   render(<ProductNavigation currentItem="companion" onNavigate={vi.fn()} />);
 
