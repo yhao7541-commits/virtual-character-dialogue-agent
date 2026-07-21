@@ -1,4 +1,5 @@
 import type { SupportPreference } from "../types";
+import { clearAllProductChatOutboxes } from "./productChatOutbox";
 
 export type PendingTurn = {
   accountId: string;
@@ -187,6 +188,7 @@ function clearStoredKey(key: string): void {
 }
 
 export function clearAllProductChatState(): void {
+  clearAllProductChatOutboxes();
   readIndex().forEach((key) => sessionStorage.removeItem(key));
   sessionStorage.removeItem(INDEX_KEY);
 }

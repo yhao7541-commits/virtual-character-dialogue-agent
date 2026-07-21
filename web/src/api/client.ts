@@ -24,12 +24,21 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
-    readonly detail: string | null = null
+    readonly detail: string | null = null,
+    readonly response: ApiErrorResponseMetadata = {
+      trustedJson: false,
+      detailKind: "invalid"
+    }
   ) {
     super(message);
     this.name = "ApiError";
   }
 }
+
+export type ApiErrorResponseMetadata = {
+  trustedJson: boolean;
+  detailKind: "string" | "validation" | "invalid";
+};
 
 export async function apiRequest<T>(
   path: string,
@@ -59,8 +68,16 @@ export async function apiRequest<T>(
     clearAuth();
   }
   if (!response.ok) {
-    const error = await readError(response);
-    throw new ApiError(error.message, response.status, error.detail);
+    const error = await readError(
+      response,
+      isSameOriginResponse(path, response.url)
+    );
+    throw new ApiError(
+      error.message,
+      response.status,
+      error.detail,
+      error.response
+    );
   }
   if (response.status === 204) {
     return undefined as T;
@@ -70,8 +87,21 @@ export async function apiRequest<T>(
 }
 
 async function readError(
-  response: Response
-): Promise<{ message: string; detail: string | null }> {
+  response: Response,
+  sameOrigin: boolean
+): Promise<{
+  message: string;
+  detail: string | null;
+  response: ApiErrorResponseMetadata;
+}> {
+  if (
+    !response.headers
+      .get("Content-Type")
+      ?.toLowerCase()
+      .includes("application/json")
+  ) {
+    return invalidError(response.status);
+  }
   try {
     const data = (await response.json()) as { detail?: unknown };
     if (typeof data.detail === "string" && data.detail.trim()) {
@@ -80,14 +110,65 @@ async function readError(
         message:
           DETAIL_MESSAGES[detail] ??
           (containsChinese(detail) ? detail : fallbackMessage(response.status)),
-        detail
+        detail,
+        response: { trustedJson: sameOrigin, detailKind: "string" }
       };
     }
+    if (isFastApiValidationDetail(data.detail)) {
+      return {
+        message: fallbackMessage(response.status),
+        detail: null,
+        response: { trustedJson: sameOrigin, detailKind: "validation" }
+      };
+    }
+    return {
+      message: fallbackMessage(response.status),
+      detail: null,
+      response: { trustedJson: sameOrigin, detailKind: "invalid" }
+    };
   } catch {
-    // Use the stable, user-facing fallback below.
+    return invalidError(response.status);
   }
+}
 
-  return { message: fallbackMessage(response.status), detail: null };
+function invalidError(status: number) {
+  return {
+    message: fallbackMessage(status),
+    detail: null,
+    response: {
+      trustedJson: false,
+      detailKind: "invalid" as const
+    }
+  };
+}
+
+function isFastApiValidationDetail(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((item) => {
+      if (!item || typeof item !== "object") return false;
+      const issue = item as Record<string, unknown>;
+      return (
+        typeof issue.type === "string" &&
+        Array.isArray(issue.loc) &&
+        issue.loc.every(
+          (part) => typeof part === "string" || typeof part === "number"
+        ) &&
+        typeof issue.msg === "string"
+      );
+    })
+  );
+}
+
+function isSameOriginResponse(path: string, responseUrl: string): boolean {
+  try {
+    const url = responseUrl || `${API_BASE_URL}${path}`;
+    return new URL(url, window.location.origin).origin ===
+      window.location.origin;
+  } catch {
+    return false;
+  }
 }
 
 function fallbackMessage(status: number): string {
