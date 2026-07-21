@@ -90,8 +90,26 @@ export async function apiRequest<T>(
   if (response.status === 204) {
     return undefined as T;
   }
+  if (
+    !isExpectedResponseTarget(requestUrl, response.url, false) ||
+    !isJsonContentType(response.headers.get("Content-Type"))
+  ) {
+    throw invalidSuccessResponse(response.status);
+  }
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw invalidSuccessResponse(response.status);
+  }
+}
 
-  return response.json() as Promise<T>;
+function invalidSuccessResponse(status: number): ApiError {
+  return new ApiError(
+    "The server returned an invalid response.",
+    status,
+    null,
+    { trustedJson: false, detailKind: "invalid" }
+  );
 }
 
 async function readError(
@@ -187,12 +205,12 @@ function isJsonContentType(value: string | null): boolean {
 
 function isExpectedResponseTarget(
   requestUrl: URL,
-  responseUrl: string
+  responseUrl: string,
+  allowMissing = true
 ): boolean {
   try {
-    const finalUrl = responseUrl
-      ? new URL(responseUrl, window.location.origin)
-      : requestUrl;
+    if (!responseUrl) return allowMissing;
+    const finalUrl = new URL(responseUrl, window.location.origin);
     return (
       finalUrl.origin === requestUrl.origin &&
       finalUrl.pathname === requestUrl.pathname &&

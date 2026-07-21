@@ -92,6 +92,26 @@ type EnqueueInput = {
 const BACKOFF_MS = [2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const registry = new Map<string, CompanionOutboxController>();
 
+function notifySafely<T>(
+  callbacks: Iterable<T>,
+  notify: (callbacks: T) => unknown
+): void {
+  for (const callback of callbacks) {
+    try {
+      const result = notify(callback);
+      if (
+        result &&
+        (typeof result === "object" || typeof result === "function") &&
+        "then" in result
+      ) {
+        void Promise.resolve(result).catch(() => undefined);
+      }
+    } catch {
+      // View callbacks cannot interrupt durable state convergence.
+    }
+  }
+}
+
 function registryKey(accountId: string, conversationId: string): string {
   return `${accountId}\u0000${conversationId}`;
 }
@@ -239,13 +259,19 @@ export class CompanionOutboxController {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return () => {
+      this.listeners.delete(listener);
+      this.releaseIfIdle();
+    };
   };
 
   attach(callbacks: CompanionOutboxCallbacks): () => void {
     this.callbacks.add(callbacks);
     this.start();
-    return () => this.callbacks.delete(callbacks);
+    return () => {
+      this.callbacks.delete(callbacks);
+      this.releaseIfIdle();
+    };
   }
 
   start(): void {
@@ -342,7 +368,7 @@ export class CompanionOutboxController {
           : this.statusFromHead(stored.turns[0]),
       error: this.snapshot.error
     };
-    this.listeners.forEach((listener) => listener());
+    notifySafely(this.listeners, (listener) => listener());
   }
 
   private statusFromHead(head: OutboxTurn | undefined): CompanionOutboxStatus {
@@ -353,9 +379,9 @@ export class CompanionOutboxController {
   private setError(error: CompanionOutboxError | null): void {
     if (this.disposed) return;
     this.snapshot = { ...this.snapshot, error };
-    this.listeners.forEach((listener) => listener());
+    notifySafely(this.listeners, (listener) => listener());
     if (error) {
-      this.callbacks.forEach((callbacks) => callbacks.onError?.(error));
+      notifySafely(this.callbacks, (callbacks) => callbacks.onError?.(error));
     }
   }
 
@@ -491,13 +517,7 @@ export class CompanionOutboxController {
     if (!this.isCurrent(generation, requestId)) return;
     if (!this.deliveredRequestIds.has(requestId)) {
       this.deliveredRequestIds.add(requestId);
-      this.callbacks.forEach((callbacks) => {
-        try {
-          callbacks.onResult?.(result);
-        } catch {
-          // A view callback cannot prevent the durable queue from converging.
-        }
-      });
+      notifySafely(this.callbacks, (callbacks) => callbacks.onResult?.(result));
     }
     if (!this.isCurrent(generation, requestId)) return;
     removeOutboxHead(this.accountId, this.conversationId, requestId);
@@ -529,7 +549,7 @@ export class CompanionOutboxController {
     }
     if (disposition.kind === "unauthorized") {
       this.resetBackoff();
-      this.callbacks.forEach((callbacks) => callbacks.onUnauthorized?.());
+      notifySafely(this.callbacks, (callbacks) => callbacks.onUnauthorized?.());
       disposeAllCompanionOutboxes({ clearStorage: true });
       return;
     }
@@ -546,7 +566,7 @@ export class CompanionOutboxController {
       };
       this.setError(outboxError);
       const callbacksAtRebuild = [...this.callbacks];
-      callbacksAtRebuild.forEach((callbacks) =>
+      notifySafely(callbacksAtRebuild, (callbacks) =>
         callbacks.onRebuildConversation?.(drafts)
       );
       try {
@@ -564,7 +584,7 @@ export class CompanionOutboxController {
           nextConversationId,
           drafts.map(() => crypto.randomUUID())
         );
-        callbacksAtRebuild.forEach((callbacks) =>
+        notifySafely(callbacksAtRebuild, (callbacks) =>
           callbacks.onScopeMigrated?.({
             accountId: this.accountId,
             previousConversationId: this.conversationId,
@@ -617,6 +637,7 @@ export class CompanionOutboxController {
     this.operation = null;
     this.refresh();
     this.kick();
+    this.releaseIfIdle();
   }
 
   private scheduleReconciliation(minimumDelay?: number): void {
@@ -644,6 +665,24 @@ export class CompanionOutboxController {
 
   private resetBackoff(): void {
     this.backoffIndex = 0;
+  }
+
+  private releaseIfIdle(): void {
+    if (
+      this.disposed ||
+      this.listeners.size > 0 ||
+      this.callbacks.size > 0 ||
+      this.operation ||
+      this.timer !== null
+    ) {
+      return;
+    }
+    const stored = getOutboxSnapshot(this.accountId, this.conversationId);
+    if (stored.turns.length > 0 || stored.recoveryDrafts.length > 0) return;
+    const key = registryKey(this.accountId, this.conversationId);
+    if (registry.get(key) !== this) return;
+    registry.delete(key);
+    this.dispose();
   }
 }
 

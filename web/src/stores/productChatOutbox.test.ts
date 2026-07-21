@@ -7,8 +7,10 @@ import {
   enqueueOutboxTurn,
   getOutboxSnapshot,
   loadProductChatOutbox,
+  migrateRecoveryDraftsToScope,
   retryFailedOutboxTurn,
   recoverUnsafeOutbox,
+  subscribeProductChatOutbox,
   updateOutboxHead
 } from "./productChatOutbox";
 import { clearAllProductChatState } from "./productChatStore";
@@ -17,7 +19,9 @@ const accountId = "account-1";
 const conversationId = "conversation-1";
 const requestId = "11111111-1111-4111-8111-111111111111";
 
-function enqueue(overrides: Record<string, unknown> = {}) {
+type EnqueueInput = Parameters<typeof enqueueOutboxTurn>[2];
+
+function enqueue(overrides: Partial<EnqueueInput> = {}) {
   return enqueueOutboxTurn(accountId, conversationId, {
     requestId,
     message: "  hello  ",
@@ -259,6 +263,173 @@ describe("productChatOutbox", () => {
         sessionStorage.key(index)?.startsWith("companion.outbox.")
       )
     ).toBe(false);
+  });
+
+  it("never deletes unrelated session storage keys from a corrupt index", () => {
+    enqueue();
+    sessionStorage.setItem("companion.access_token", "keep-token");
+    sessionStorage.setItem("companion.outbox.preference", "keep-preference");
+    sessionStorage.setItem(
+      "companion.outbox.scopes",
+      JSON.stringify([
+        "companion.access_token",
+        "companion.outbox.preference",
+        "companion.outbox.bad/too/many"
+      ])
+    );
+
+    clearAllProductChatOutboxes();
+
+    expect(sessionStorage.getItem("companion.access_token")).toBe("keep-token");
+    expect(sessionStorage.getItem("companion.outbox.preference")).toBe(
+      "keep-preference"
+    );
+  });
+
+  it.each(["target", "source", "index"] as const)(
+    "rolls back source, target, index, cache, and notifications when migration %s storage fails",
+    (failurePoint) => {
+      const targetConversationId = "conversation-2";
+      const sourceKey = `companion.outbox.${encodeURIComponent(accountId)}/${encodeURIComponent(conversationId)}`;
+      const targetKey = `companion.outbox.${encodeURIComponent(accountId)}/${encodeURIComponent(targetConversationId)}`;
+      const indexKey = "companion.outbox.scopes";
+      enqueue();
+      recoverUnsafeOutbox(accountId, conversationId, "conversation_not_found");
+      if (failurePoint === "source") {
+        sessionStorage.setItem(
+          targetKey,
+          JSON.stringify({ turns: [], recoveryDrafts: [], opaque: "preserve" })
+        );
+      }
+      const sourceBefore = sessionStorage.getItem(sourceKey);
+      const targetBefore = sessionStorage.getItem(targetKey);
+      const indexBefore = sessionStorage.getItem(indexKey);
+      const sourceListener = vi.fn();
+      const targetListener = vi.fn();
+      const unsubscribeSource = subscribeProductChatOutbox(
+        accountId,
+        conversationId,
+        sourceListener
+      );
+      const unsubscribeTarget = subscribeProductChatOutbox(
+        accountId,
+        targetConversationId,
+        targetListener
+      );
+      const originalSetItem = Storage.prototype.setItem;
+      const originalRemoveItem = Storage.prototype.removeItem;
+      let failed = false;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string
+      ) {
+        if (
+          !failed &&
+          ((failurePoint === "target" && key === targetKey) ||
+            (failurePoint === "index" && key === indexKey))
+        ) {
+          failed = true;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        return originalSetItem.call(this, key, value);
+      });
+      vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+        this: Storage,
+        key: string
+      ) {
+        if (!failed && failurePoint === "source" && key === sourceKey) {
+          failed = true;
+          throw new DOMException("blocked", "SecurityError");
+        }
+        return originalRemoveItem.call(this, key);
+      });
+
+      expect(() =>
+        migrateRecoveryDraftsToScope(
+          accountId,
+          conversationId,
+          targetConversationId,
+          ["22222222-2222-4222-8222-222222222222"]
+        )
+      ).toThrow(/migrat/i);
+
+      expect(sessionStorage.getItem(sourceKey)).toBe(sourceBefore);
+      expect(sessionStorage.getItem(targetKey)).toBe(targetBefore);
+      expect(sessionStorage.getItem(indexKey)).toBe(indexBefore);
+      expect(sourceListener).not.toHaveBeenCalled();
+      expect(targetListener).not.toHaveBeenCalled();
+      expect(getOutboxSnapshot(accountId, conversationId).recoveryDrafts).toHaveLength(1);
+      expect(getOutboxSnapshot(accountId, targetConversationId)).toEqual({
+        turns: [],
+        recoveryDrafts: []
+      });
+      unsubscribeSource();
+      unsubscribeTarget();
+    }
+  );
+
+  it("removes a new target before restoring the source after an index quota failure", () => {
+    const targetConversationId = "conversation-2";
+    const sourceKey = `companion.outbox.${encodeURIComponent(accountId)}/${encodeURIComponent(conversationId)}`;
+    const targetKey = `companion.outbox.${encodeURIComponent(accountId)}/${encodeURIComponent(targetConversationId)}`;
+    const indexKey = "companion.outbox.scopes";
+    enqueue();
+    recoverUnsafeOutbox(accountId, conversationId, "conversation_not_found");
+    const sourceBefore = sessionStorage.getItem(sourceKey);
+    const indexBefore = sessionStorage.getItem(indexKey);
+    const originalSetItem = Storage.prototype.setItem;
+    let failedIndex = false;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (!failedIndex && key === indexKey) {
+        failedIndex = true;
+        throw new DOMException("quota", "QuotaExceededError");
+      }
+      if (key === sourceKey && sessionStorage.getItem(targetKey) !== null) {
+        throw new DOMException("target still occupies quota", "QuotaExceededError");
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    expect(() =>
+      migrateRecoveryDraftsToScope(
+        accountId,
+        conversationId,
+        targetConversationId,
+        ["22222222-2222-4222-8222-222222222222"]
+      )
+    ).toThrow(/migrat/i);
+
+    expect(sessionStorage.getItem(sourceKey)).toBe(sourceBefore);
+    expect(sessionStorage.getItem(targetKey)).toBeNull();
+    expect(sessionStorage.getItem(indexKey)).toBe(indexBefore);
+  });
+
+  it("rejects duplicate request ids before recovery migration writes", () => {
+    enqueue();
+    enqueue({
+      requestId: "22222222-2222-4222-8222-222222222222",
+      message: "second"
+    });
+    recoverUnsafeOutbox(accountId, conversationId, "conversation_not_found");
+
+    expect(() =>
+      migrateRecoveryDraftsToScope(
+        accountId,
+        conversationId,
+        "conversation-2",
+        [requestId, requestId]
+      )
+    ).toThrow(/unique/i);
+    expect(getOutboxSnapshot(accountId, conversationId).recoveryDrafts).toHaveLength(2);
+    expect(getOutboxSnapshot(accountId, "conversation-2")).toEqual({
+      turns: [],
+      recoveryDrafts: []
+    });
   });
 
   it("lets the UI consume recovery drafts one at a time without affecting order", () => {

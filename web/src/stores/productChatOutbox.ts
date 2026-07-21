@@ -72,7 +72,7 @@ function storedScopeKeys(): string[] {
   const keys: string[] = [];
   for (let index = 0; index < sessionStorage.length; index += 1) {
     const key = sessionStorage.key(index);
-    if (key?.startsWith(SCOPE_PREFIX) && key !== INDEX_KEY) keys.push(key);
+    if (key && isScopeStorageKey(key)) keys.push(key);
   }
   return keys;
 }
@@ -81,10 +81,26 @@ function readIndex(): string[] {
   try {
     const parsed = JSON.parse(sessionStorage.getItem(INDEX_KEY) ?? "[]");
     return Array.isArray(parsed)
-      ? parsed.filter((value): value is string => typeof value === "string")
+      ? parsed.filter(
+          (value): value is string =>
+            typeof value === "string" && isScopeStorageKey(value)
+        )
       : [];
   } catch {
     return [];
+  }
+}
+
+function isScopeStorageKey(value: string): boolean {
+  if (!value.startsWith(SCOPE_PREFIX) || value === INDEX_KEY) return false;
+  const parts = value.slice(SCOPE_PREFIX.length).split("/");
+  if (parts.length !== 2 || parts.some((part) => part.length === 0)) return false;
+  try {
+    return parts.every(
+      (part) => encodeURIComponent(decodeURIComponent(part)) === part
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -101,7 +117,29 @@ function freezeSnapshot(
 }
 
 function emit(key: string): void {
-  listeners.get(key)?.forEach((listener) => listener());
+  notifyListeners(listeners.get(key));
+}
+
+function notifyListeners<T>(
+  scoped: Iterable<T> | undefined,
+  notify: (listener: T) => unknown = (listener) =>
+    (listener as () => unknown)()
+): void {
+  if (!scoped) return;
+  for (const listener of scoped) {
+    try {
+      const result = notify(listener);
+      if (
+        result &&
+        (typeof result === "object" || typeof result === "function") &&
+        "then" in result
+      ) {
+        void Promise.resolve(result).catch(() => undefined);
+      }
+    } catch {
+      // Subscribers cannot interrupt durable storage state changes.
+    }
+  }
 }
 
 function persist(
@@ -218,27 +256,16 @@ function sanitizeRecoveryDraft(value: unknown): RecoveryDraft | null {
   };
 }
 
-export function loadProductChatOutbox(
+function deserializeSnapshot(
+  serialized: string,
   accountId: string,
-  conversationId: string,
-  forceReload = false
+  conversationId: string
 ): ProductChatOutboxSnapshot {
-  const key = scopeKey(accountId, conversationId);
-  if (!forceReload) {
-    const cached = snapshots.get(key);
-    if (cached) return cached;
-  }
-  const serialized = sessionStorage.getItem(key);
-  if (!serialized) {
-    snapshots.set(key, EMPTY_SNAPSHOT);
-    return EMPTY_SNAPSHOT;
-  }
-
   let raw: { turns?: unknown; recoveryDrafts?: unknown } = {};
   try {
     raw = JSON.parse(serialized) as typeof raw;
   } catch {
-    // Invalid JSON becomes an empty, persisted scope below.
+    // Invalid JSON is represented as an empty scope.
   }
   const turns = Array.isArray(raw.turns)
     ? raw.turns
@@ -256,7 +283,30 @@ export function loadProductChatOutbox(
         .filter((draft): draft is RecoveryDraft => draft !== null)
         .slice(0, MAX_TURNS)
     : [];
-  return persist(accountId, conversationId, { turns, recoveryDrafts });
+  return freezeSnapshot(turns, recoveryDrafts);
+}
+
+export function loadProductChatOutbox(
+  accountId: string,
+  conversationId: string,
+  forceReload = false
+): ProductChatOutboxSnapshot {
+  const key = scopeKey(accountId, conversationId);
+  if (!forceReload) {
+    const cached = snapshots.get(key);
+    if (cached) return cached;
+  }
+  const serialized = sessionStorage.getItem(key);
+  if (!serialized) {
+    snapshots.set(key, EMPTY_SNAPSHOT);
+    return EMPTY_SNAPSHOT;
+  }
+
+  return persist(
+    accountId,
+    conversationId,
+    deserializeSnapshot(serialized, accountId, conversationId)
+  );
 }
 
 export function getOutboxSnapshot(
@@ -459,14 +509,34 @@ export function migrateRecoveryDraftsToScope(
   nextConversationId: string,
   requestIds: readonly string[]
 ): readonly OutboxTurn[] {
-  const current = getOutboxSnapshot(accountId, conversationId);
+  const sourceKey = scopeKey(accountId, conversationId);
+  const targetKey = scopeKey(accountId, nextConversationId);
+  const sourceStorage = sessionStorage.getItem(sourceKey);
+  const targetStorage = sessionStorage.getItem(targetKey);
+  const indexStorage = sessionStorage.getItem(INDEX_KEY);
+  const sourceHadCache = snapshots.has(sourceKey);
+  const targetHadCache = snapshots.has(targetKey);
+  const sourceCached = snapshots.get(sourceKey);
+  const targetCached = snapshots.get(targetKey);
+  const current =
+    sourceCached ??
+    (sourceStorage === null
+      ? EMPTY_SNAPSHOT
+      : deserializeSnapshot(sourceStorage, accountId, conversationId));
   if (
     !current.recoveryDrafts.length ||
     requestIds.length !== current.recoveryDrafts.length
   ) {
     throw new Error("Recovery migration requires one new id per draft");
   }
-  const target = getOutboxSnapshot(accountId, nextConversationId);
+  if (new Set(requestIds).size !== requestIds.length) {
+    throw new Error("Recovery migration requires unique request ids");
+  }
+  const target =
+    targetCached ??
+    (targetStorage === null
+      ? EMPTY_SNAPSHOT
+      : deserializeSnapshot(targetStorage, accountId, nextConversationId));
   if (target.turns.length || target.recoveryDrafts.length) {
     throw new Error("Recovery migration target must be empty");
   }
@@ -488,9 +558,56 @@ export function migrateRecoveryDraftsToScope(
     }
     return turn;
   });
-  persist(accountId, nextConversationId, { turns, recoveryDrafts: [] });
-  clearProductChatOutboxScope(accountId, conversationId);
-  return getOutboxSnapshot(accountId, nextConversationId).turns;
+  const next = freezeSnapshot(turns, []);
+  const index = new Set(readIndex());
+  index.delete(sourceKey);
+  index.add(targetKey);
+  try {
+    sessionStorage.setItem(targetKey, JSON.stringify(next));
+    sessionStorage.removeItem(sourceKey);
+    sessionStorage.setItem(INDEX_KEY, JSON.stringify([...index]));
+  } catch (error) {
+    let rollbackComplete = true;
+    for (const [key, value] of [
+      [targetKey, targetStorage],
+      [sourceKey, sourceStorage],
+      [INDEX_KEY, indexStorage]
+    ] as const) {
+      try {
+        if (value === null) sessionStorage.removeItem(key);
+        else sessionStorage.setItem(key, value);
+      } catch {
+        rollbackComplete = false;
+      }
+    }
+    try {
+      rollbackComplete =
+        rollbackComplete &&
+        sessionStorage.getItem(sourceKey) === sourceStorage &&
+        sessionStorage.getItem(targetKey) === targetStorage &&
+        sessionStorage.getItem(INDEX_KEY) === indexStorage;
+    } catch {
+      rollbackComplete = false;
+    }
+    if (rollbackComplete) {
+      if (sourceHadCache) snapshots.set(sourceKey, sourceCached!);
+      else snapshots.delete(sourceKey);
+      if (targetHadCache) snapshots.set(targetKey, targetCached!);
+      else snapshots.delete(targetKey);
+    } else {
+      snapshots.delete(sourceKey);
+      snapshots.delete(targetKey);
+    }
+    throw new Error("Could not migrate companion outbox", { cause: error });
+  }
+  snapshots.set(targetKey, next);
+  snapshots.delete(sourceKey);
+  emit(targetKey);
+  emit(sourceKey);
+  notifyListeners(disposalListeners, (listener) =>
+    listener({ accountId, conversationId })
+  );
+  return next.turns;
 }
 
 export function registerProductChatOutboxDisposal(
@@ -511,7 +628,7 @@ export function clearProductChatOutboxScope(
   else sessionStorage.removeItem(INDEX_KEY);
   snapshots.delete(key);
   emit(key);
-  disposalListeners.forEach((listener) =>
+  notifyListeners(disposalListeners, (listener) =>
     listener({ accountId, conversationId })
   );
 }
@@ -522,6 +639,6 @@ export function clearAllProductChatOutboxes(): void {
   );
   sessionStorage.removeItem(INDEX_KEY);
   snapshots.clear();
-  listeners.forEach((scoped) => scoped.forEach((listener) => listener()));
-  disposalListeners.forEach((listener) => listener(null));
+  listeners.forEach((scoped) => notifyListeners(scoped));
+  notifyListeners(disposalListeners, (listener) => listener(null));
 }

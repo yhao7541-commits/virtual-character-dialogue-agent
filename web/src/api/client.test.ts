@@ -60,6 +60,62 @@ describe("ApiError response metadata", () => {
     });
   });
 
+  it("rejects a successful response from a different final URL", async () => {
+    const response = new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+    Object.defineProperty(response, "url", {
+      value: `${window.location.origin}/api/v1/redirected`
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    const error = await apiRequest("/api/v1/chat").catch((caught) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 200,
+      response: { trustedJson: false, detailKind: "invalid" }
+    });
+  });
+
+  it("rejects a successful response without a final URL", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        })
+      )
+    );
+
+    await expect(apiRequest("/api/v1/chat")).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it.each([
+    ["text/html", "<html>ok</html>"],
+    ["application/json", "{broken"]
+  ])("rejects a successful %s response that is not trusted JSON", async (contentType, body) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(body, {
+          status: 200,
+          headers: { "Content-Type": contentType }
+        })
+      )
+    );
+
+    const error = await apiRequest("/api/v1/chat").catch((caught) => caught);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 200,
+      response: { trustedJson: false, detailKind: "invalid" }
+    });
+  });
+
   it("does not trust HTML or invalid JSON even when the status is meaningful", async () => {
     for (const response of [
       new Response("<html>request_in_progress</html>", {

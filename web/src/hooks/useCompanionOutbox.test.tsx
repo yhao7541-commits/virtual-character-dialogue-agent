@@ -3,6 +3,7 @@ import { StrictMode, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, apiRequest } from "../api/client";
+import { sendCompanionChat } from "../api/companionApi";
 import {
   enqueueOutboxTurn,
   getOutboxSnapshot,
@@ -16,9 +17,14 @@ import type {
   CompanionChatResponse
 } from "../types";
 import {
+  getCompanionOutboxController,
+  type CompanionOutboxRuntime
+} from "./companionOutboxScheduler";
+import {
   disposeAllCompanionOutboxes,
   disposeCompanionOutboxScope,
-  useCompanionOutbox
+  useCompanionOutbox,
+  type UseCompanionOutboxOptions
 } from "./useCompanionOutbox";
 
 const accountId = "account-1";
@@ -86,22 +92,28 @@ function authenticate(id: string) {
   });
 }
 
-function renderOutbox(overrides: Record<string, unknown> = {}) {
+type ChatSender = NonNullable<CompanionOutboxRuntime["sendChat"]>;
+type ChatReconciler = NonNullable<CompanionOutboxRuntime["reconcileChat"]>;
+
+function renderOutbox(overrides: Partial<UseCompanionOutboxOptions> = {}) {
   const sendChat = vi
-    .fn<(payload: CompanionChatRequest) => Promise<CompanionChatResponse>>()
-    .mockImplementation(async (payload) => resultFor(payload));
+    .fn<ChatSender>()
+    .mockImplementation(
+      overrides.sendChat ?? (async (request) => resultFor(request))
+    );
   const reconcileChat = vi
-    .fn<
-      (requestId: string, payload: CompanionChatRequest) => Promise<ChatReconciliation>
-    >()
-    .mockResolvedValue({ status: "not_found" });
-  const options = {
+    .fn<ChatReconciler>()
+    .mockImplementation(
+      overrides.reconcileChat ??
+        (async () => ({ status: "not_found" as const }))
+    );
+  const options: UseCompanionOutboxOptions = {
     accountId,
     conversationId,
     companionName: "Yunqiao",
+    ...overrides,
     sendChat,
-    reconcileChat,
-    ...overrides
+    reconcileChat
   };
   return { ...renderHook(() => useCompanionOutbox(options)), sendChat, reconcileChat };
 }
@@ -211,6 +223,110 @@ describe("useCompanionOutbox", () => {
       "first",
       "second"
     ]);
+  });
+
+  it.each(["malformed", "wrong-id", "redirected"] as const)(
+    "keeps a %s 200 chat response unknown instead of acknowledging the head",
+    async (kind) => {
+      const fetchMock = vi.fn(async (_path: string, init: RequestInit) => {
+        const request = JSON.parse(String(init.body)) as CompanionChatRequest;
+        const valid = resultFor(request);
+        const body =
+          kind === "malformed"
+            ? { request_id: request.request_id }
+            : kind === "wrong-id"
+              ? { ...valid, request_id: "wrong-request" }
+              : valid;
+        const response = new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+        Object.defineProperty(response, "url", {
+          value:
+            kind === "redirected"
+              ? `${window.location.origin}/api/v1/redirected`
+              : `${window.location.origin}/api/v1/chat`
+        });
+        return response;
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const reconcileChat = vi.fn<ChatReconciler>();
+      const hook = renderOutbox({ sendChat: sendCompanionChat, reconcileChat });
+
+      act(() => hook.result.current.enqueue({ message: "keep durable" }));
+
+      await waitFor(() =>
+        expect(hook.result.current.turns[0].status).toBe("unknown")
+      );
+      expect(hook.result.current.turns).toHaveLength(1);
+      expect(reconcileChat).not.toHaveBeenCalled();
+    }
+  );
+
+  it("isolates throwing error and unauthorized callbacks from durable state changes", async () => {
+    const terminal = renderOutbox({
+      sendChat: vi.fn().mockRejectedValue(
+        trustedError(409, "request_abandoned")
+      ),
+      onError: vi.fn(async () => {
+        throw new Error("view error");
+      })
+    });
+    act(() => terminal.result.current.enqueue({ message: "terminal" }));
+    await waitFor(() =>
+      expect(terminal.result.current.turns[0].status).toBe("failed")
+    );
+
+    disposeAllCompanionOutboxes({ clearStorage: true });
+    const unauthorized = renderOutbox({
+      sendChat: vi.fn().mockRejectedValue(new ApiError("unauthorized", 401)),
+      onUnauthorized: vi.fn(async () => {
+        throw new Error("view unauthorized");
+      })
+    });
+    act(() => unauthorized.result.current.enqueue({ message: "clear me" }));
+    await waitFor(() =>
+      expect(getOutboxSnapshot(accountId, conversationId).turns).toEqual([])
+    );
+  });
+
+  it("continues recreation and migration when rebuild callbacks throw", async () => {
+    const nextConversationId = "conversation-2";
+    const recreateConversation = vi.fn().mockResolvedValue(nextConversationId);
+    const hook = renderOutbox({
+      sendChat: vi.fn().mockRejectedValue(
+        trustedError(404, "conversation_not_found")
+      ),
+      recreateConversation,
+      onRebuildConversation: vi.fn(async () => {
+        throw new Error("view rebuild");
+      }),
+      onScopeMigrated: vi.fn(async () => {
+        throw new Error("view migrated");
+      })
+    });
+
+    act(() => hook.result.current.enqueue({ message: "migrate me" }));
+
+    await waitFor(() => expect(recreateConversation).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(getOutboxSnapshot(accountId, nextConversationId).turns).toHaveLength(1)
+    );
+    expect(getOutboxSnapshot(accountId, conversationId)).toEqual({
+      turns: [],
+      recoveryDrafts: []
+    });
+  });
+
+  it("releases an idle unmounted controller from the registry", () => {
+    const hook = renderOutbox();
+    const controller = getCompanionOutboxController(accountId, conversationId);
+
+    hook.unmount();
+
+    expect(getCompanionOutboxController(accountId, conversationId)).not.toBe(
+      controller
+    );
   });
 
   it("does not apply an official result twice when durable head removal fails once", async () => {

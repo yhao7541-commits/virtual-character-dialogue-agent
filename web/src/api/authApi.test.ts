@@ -17,12 +17,14 @@ describe("completeOnboarding", () => {
   });
 
   it("sends the caller-provided companion name unchanged", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(USER), {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      })
-    );
+    const response = new Response(JSON.stringify(USER), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+    Object.defineProperty(response, "url", {
+      value: `${window.location.origin}/api/v1/onboarding`
+    });
+    const fetchMock = vi.fn().mockResolvedValue(response);
     vi.stubGlobal("fetch", fetchMock);
 
     await completeOnboarding({
