@@ -44,6 +44,10 @@ export async function apiRequest<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
+  const requestUrl = new URL(
+    `${API_BASE_URL}${path}`,
+    window.location.origin
+  );
   const headers = new Headers(init.headers);
   const token = getAccessToken();
 
@@ -70,7 +74,7 @@ export async function apiRequest<T>(
   if (!response.ok) {
     const error = await readError(
       response,
-      isSameOriginResponse(path, response.url)
+      isExpectedResponseTarget(requestUrl, response.url)
     );
     throw new ApiError(
       error.message,
@@ -88,22 +92,18 @@ export async function apiRequest<T>(
 
 async function readError(
   response: Response,
-  sameOrigin: boolean
+  expectedTarget: boolean
 ): Promise<{
   message: string;
   detail: string | null;
   response: ApiErrorResponseMetadata;
 }> {
-  if (
-    !response.headers
-      .get("Content-Type")
-      ?.toLowerCase()
-      .includes("application/json")
-  ) {
+  if (!isJsonContentType(response.headers.get("Content-Type"))) {
     return invalidError(response.status);
   }
   try {
-    const data = (await response.json()) as { detail?: unknown };
+    const data = (await response.json()) as unknown;
+    if (!hasOnlyDetail(data)) return invalidError(response.status);
     if (typeof data.detail === "string" && data.detail.trim()) {
       const detail = data.detail.trim();
       return {
@@ -111,21 +111,20 @@ async function readError(
           DETAIL_MESSAGES[detail] ??
           (containsChinese(detail) ? detail : fallbackMessage(response.status)),
         detail,
-        response: { trustedJson: sameOrigin, detailKind: "string" }
+        response: { trustedJson: expectedTarget, detailKind: "string" }
       };
     }
-    if (isFastApiValidationDetail(data.detail)) {
+    if (
+      response.status === 422 &&
+      isFastApiValidationDetail(data.detail)
+    ) {
       return {
         message: fallbackMessage(response.status),
         detail: null,
-        response: { trustedJson: sameOrigin, detailKind: "validation" }
+        response: { trustedJson: expectedTarget, detailKind: "validation" }
       };
     }
-    return {
-      message: fallbackMessage(response.status),
-      detail: null,
-      response: { trustedJson: sameOrigin, detailKind: "invalid" }
-    };
+    return invalidError(response.status);
   } catch {
     return invalidError(response.status);
   }
@@ -149,23 +148,52 @@ function isFastApiValidationDetail(value: unknown): boolean {
     value.every((item) => {
       if (!item || typeof item !== "object") return false;
       const issue = item as Record<string, unknown>;
+      const allowedKeys = new Set(["type", "loc", "msg", "input", "ctx", "url"]);
       return (
+        Object.keys(issue).every((key) => allowedKeys.has(key)) &&
         typeof issue.type === "string" &&
         Array.isArray(issue.loc) &&
         issue.loc.every(
           (part) => typeof part === "string" || typeof part === "number"
         ) &&
-        typeof issue.msg === "string"
+        typeof issue.msg === "string" &&
+        (issue.ctx === undefined ||
+          (typeof issue.ctx === "object" &&
+            issue.ctx !== null &&
+            !Array.isArray(issue.ctx))) &&
+        (issue.url === undefined || typeof issue.url === "string")
       );
     })
   );
 }
 
-function isSameOriginResponse(path: string, responseUrl: string): boolean {
+function hasOnlyDetail(value: unknown): value is { detail: unknown } {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 1 &&
+    Object.hasOwn(value, "detail")
+  );
+}
+
+function isJsonContentType(value: string | null): boolean {
+  return value?.split(";", 1)[0].trim().toLowerCase() === "application/json";
+}
+
+function isExpectedResponseTarget(
+  requestUrl: URL,
+  responseUrl: string
+): boolean {
   try {
-    const url = responseUrl || `${API_BASE_URL}${path}`;
-    return new URL(url, window.location.origin).origin ===
-      window.location.origin;
+    const finalUrl = responseUrl
+      ? new URL(responseUrl, window.location.origin)
+      : requestUrl;
+    return (
+      finalUrl.origin === requestUrl.origin &&
+      finalUrl.pathname === requestUrl.pathname &&
+      finalUrl.search === requestUrl.search
+    );
   } catch {
     return false;
   }

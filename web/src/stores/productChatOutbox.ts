@@ -254,6 +254,7 @@ export function loadProductChatOutbox(
     ? raw.recoveryDrafts
         .map(sanitizeRecoveryDraft)
         .filter((draft): draft is RecoveryDraft => draft !== null)
+        .slice(0, MAX_TURNS)
     : [];
   return persist(accountId, conversationId, { turns, recoveryDrafts });
 }
@@ -289,6 +290,9 @@ export function enqueueOutboxTurn(
   >
 ): OutboxTurn {
   const current = getOutboxSnapshot(accountId, conversationId);
+  if (current.recoveryDrafts.length > 0) {
+    throw new Error("Recovery drafts must be acknowledged before enqueue");
+  }
   if (current.turns.length >= MAX_TURNS) {
     throw new Error("Companion outbox cannot exceed 20 turns");
   }
@@ -427,7 +431,7 @@ export function recoverUnsafeOutbox(
         ...draft
       }) => ({ ...draft, reason })
     )
-  ];
+  ].slice(0, MAX_TURNS);
   persist(accountId, conversationId, { turns: [], recoveryDrafts });
   return getOutboxSnapshot(accountId, conversationId).recoveryDrafts;
 }
@@ -447,6 +451,46 @@ export function acknowledgeRecoveryDraft(
     )
   });
   return draft;
+}
+
+export function migrateRecoveryDraftsToScope(
+  accountId: string,
+  conversationId: string,
+  nextConversationId: string,
+  requestIds: readonly string[]
+): readonly OutboxTurn[] {
+  const current = getOutboxSnapshot(accountId, conversationId);
+  if (
+    !current.recoveryDrafts.length ||
+    requestIds.length !== current.recoveryDrafts.length
+  ) {
+    throw new Error("Recovery migration requires one new id per draft");
+  }
+  const target = getOutboxSnapshot(accountId, nextConversationId);
+  if (target.turns.length || target.recoveryDrafts.length) {
+    throw new Error("Recovery migration target must be empty");
+  }
+  const turns = current.recoveryDrafts.map((draft, index): OutboxTurn => {
+    const turn: OutboxTurn = {
+      accountId,
+      conversationId: nextConversationId,
+      requestId: requestIds[index],
+      message: draft.message,
+      createdAt: draft.createdAt,
+      status: "queued",
+      ...(draft.supportMode ? { supportMode: draft.supportMode } : {}),
+      ...(draft.followUpMemoryId
+        ? { followUpMemoryId: draft.followUpMemoryId }
+        : {})
+    };
+    if (!isValidTurn(turn, accountId, nextConversationId)) {
+      throw new Error("Invalid recovery migration turn");
+    }
+    return turn;
+  });
+  persist(accountId, nextConversationId, { turns, recoveryDrafts: [] });
+  clearProductChatOutboxScope(accountId, conversationId);
+  return getOutboxSnapshot(accountId, nextConversationId).turns;
 }
 
 export function registerProductChatOutboxDisposal(

@@ -174,6 +174,32 @@ describe("productChatOutbox", () => {
     expect(sessionStorage.getItem(key)).not.toContain("extra");
   });
 
+  it("bounds recovery drafts at twenty and blocks enqueue until they are acknowledged", () => {
+    const key = `companion.outbox.${encodeURIComponent(accountId)}/${encodeURIComponent(conversationId)}`;
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        turns: [],
+        recoveryDrafts: Array.from({ length: 25 }, (_, index) => ({
+          reason: "request_id_conflict",
+          message: `draft ${index}`,
+          createdAt: `2026-07-21T00:00:${String(index).padStart(2, "0")}.000Z`
+        }))
+      })
+    );
+
+    const restored = loadProductChatOutbox(accountId, conversationId, true);
+
+    expect(restored.recoveryDrafts).toHaveLength(20);
+    expect(() => enqueue({ message: "must wait" })).toThrow(/recovery/i);
+    for (let index = 0; index < 20; index += 1) {
+      acknowledgeRecoveryDraft(accountId, conversationId, 0);
+    }
+    expect(enqueue({ message: "allowed after acknowledgement" }).message).toBe(
+      "allowed after acknowledgement"
+    );
+  });
+
   it("only abandons failed or queued turns and retries failed at its original position with a new id", () => {
     enqueue({ message: "first" });
     enqueue({

@@ -35,6 +35,7 @@ export function useCompanionOutbox(options: UseCompanionOutboxOptions) {
       controller.attach({
         onResult: options.onResult,
         onRebuildConversation: options.onRebuildConversation,
+        onScopeMigrated: options.onScopeMigrated,
         onUnauthorized: options.onUnauthorized,
         onError: options.onError
       }),
@@ -43,6 +44,7 @@ export function useCompanionOutbox(options: UseCompanionOutboxOptions) {
       options.onError,
       options.onRebuildConversation,
       options.onResult,
+      options.onScopeMigrated,
       options.onUnauthorized
     ]
   );

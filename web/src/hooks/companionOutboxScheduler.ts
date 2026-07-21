@@ -1,5 +1,6 @@
 import { ApiError } from "../api/client";
 import {
+  createConversation,
   reconcileCompanionChat,
   sendCompanionChat
 } from "../api/companionApi";
@@ -10,6 +11,7 @@ import {
   clearProductChatOutboxScope,
   enqueueOutboxTurn,
   getOutboxSnapshot,
+  migrateRecoveryDraftsToScope,
   recoverUnsafeOutbox,
   registerProductChatOutboxDisposal,
   removeOutboxHead,
@@ -65,11 +67,17 @@ export type CompanionOutboxRuntime = {
     requestId: string,
     payload: CompanionChatRequest
   ) => Promise<ChatReconciliation>;
+  recreateConversation?: () => Promise<string>;
 };
 
 export type CompanionOutboxCallbacks = {
   onResult?: (result: CompanionChatResponse) => void;
   onRebuildConversation?: (drafts: readonly RecoveryDraft[]) => void;
+  onScopeMigrated?: (scope: {
+    accountId: string;
+    previousConversationId: string;
+    conversationId: string;
+  }) => void;
   onUnauthorized?: () => void;
   onError?: (error: CompanionOutboxError) => void;
 };
@@ -183,11 +191,15 @@ export class CompanionOutboxController {
   private backoffIndex = 0;
   private disposed = false;
   private runtime: Required<
-    Pick<CompanionOutboxRuntime, "sendChat" | "reconcileChat">
+    Pick<
+      CompanionOutboxRuntime,
+      "sendChat" | "reconcileChat" | "recreateConversation"
+    >
   > & { companionName: string } = {
     companionName: "",
     sendChat: sendCompanionChat,
-    reconcileChat: reconcileCompanionChat
+    reconcileChat: reconcileCompanionChat,
+    recreateConversation: async () => (await createConversation()).id
   };
   private readonly listeners = new Set<() => void>();
   private readonly callbacks = new Set<CompanionOutboxCallbacks>();
@@ -216,7 +228,10 @@ export class CompanionOutboxController {
     this.runtime = {
       companionName: runtime.companionName,
       sendChat: runtime.sendChat ?? sendCompanionChat,
-      reconcileChat: runtime.reconcileChat ?? reconcileCompanionChat
+      reconcileChat: runtime.reconcileChat ?? reconcileCompanionChat,
+      recreateConversation:
+        runtime.recreateConversation ??
+        (async () => (await createConversation()).id)
     };
   }
 
@@ -276,11 +291,13 @@ export class CompanionOutboxController {
   }
 
   acknowledgeRecovery(index: number): RecoveryDraft {
-    return acknowledgeRecoveryDraft(
+    const draft = acknowledgeRecoveryDraft(
       this.accountId,
       this.conversationId,
       index
     );
+    this.kick();
+    return draft;
   }
 
   async reconcileNow(): Promise<void> {
@@ -342,7 +359,9 @@ export class CompanionOutboxController {
 
   private kick(): void {
     if (this.disposed || this.operation || this.timer !== null) return;
-    const head = getOutboxSnapshot(this.accountId, this.conversationId).turns[0];
+    const stored = getOutboxSnapshot(this.accountId, this.conversationId);
+    if (stored.recoveryDrafts.length > 0) return;
+    const head = stored.turns[0];
     if (!head || head.status === "failed") return;
     if (head.status === "queued") {
       this.runSend(head);
@@ -415,7 +434,7 @@ export class CompanionOutboxController {
         const result = await this.runtime.sendChat(payload);
         this.completeSuccess(generation, head.requestId, result);
       } catch (error) {
-        this.handleError(generation, head.requestId, error);
+        await this.handleError(generation, head.requestId, error, true);
       }
       return;
     }
@@ -466,13 +485,27 @@ export class CompanionOutboxController {
     this.setError(null);
   }
 
-  private handleError(
+  private async handleError(
     generation: number,
     requestId: string,
-    error: unknown
-  ): void {
+    error: unknown,
+    afterNotFound = false
+  ): Promise<void> {
     if (!this.isCurrent(generation, requestId)) return;
-    const disposition = classifyError(error);
+    let disposition = classifyError(error);
+    if (
+      afterNotFound &&
+      disposition.kind === "unknown" &&
+      disposition.code === "conversation_unavailable"
+    ) {
+      disposition = { kind: "rebuild", code: disposition.code };
+    } else if (
+      afterNotFound &&
+      disposition.kind === "unknown" &&
+      disposition.code === "follow_up_unavailable"
+    ) {
+      disposition = { kind: "follow_up_invalid", code: disposition.code };
+    }
     if (disposition.kind === "unauthorized") {
       this.callbacks.forEach((callbacks) => callbacks.onUnauthorized?.());
       disposeAllCompanionOutboxes({ clearStorage: true });
@@ -489,9 +522,34 @@ export class CompanionOutboxController {
         action: "rebuild_conversation" as const
       };
       this.setError(outboxError);
-      this.callbacks.forEach((callbacks) =>
+      const callbacksAtRebuild = [...this.callbacks];
+      callbacksAtRebuild.forEach((callbacks) =>
         callbacks.onRebuildConversation?.(drafts)
       );
+      try {
+        const nextConversationId = await this.runtime.recreateConversation();
+        if (
+          !nextConversationId.trim() ||
+          nextConversationId === this.conversationId
+        ) {
+          throw new Error("Conversation recreation returned an invalid scope");
+        }
+        migrateRecoveryDraftsToScope(
+          this.accountId,
+          this.conversationId,
+          nextConversationId,
+          drafts.map(() => crypto.randomUUID())
+        );
+        callbacksAtRebuild.forEach((callbacks) =>
+          callbacks.onScopeMigrated?.({
+            accountId: this.accountId,
+            previousConversationId: this.conversationId,
+            conversationId: nextConversationId
+          })
+        );
+      } catch {
+        // Recovery drafts remain durable for explicit retry or confirmation.
+      }
       return;
     }
     if (disposition.kind === "corrupt") {

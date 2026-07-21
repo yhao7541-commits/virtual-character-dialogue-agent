@@ -2,12 +2,14 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError } from "../api/client";
+import { ApiError, apiRequest } from "../api/client";
 import {
   enqueueOutboxTurn,
   getOutboxSnapshot,
+  loadProductChatOutbox,
   updateOutboxHead
 } from "../stores/productChatOutbox";
+import { clearAuth, setAuth } from "../stores/authStore";
 import type {
   ChatReconciliation,
   CompanionChatRequest,
@@ -69,6 +71,20 @@ function trustedError(status: number, detail: string) {
   });
 }
 
+function authenticate(id: string) {
+  setAuth({
+    access_token: `token-${id}`,
+    token_type: "bearer",
+    user: {
+      id,
+      email: `${id}@example.com`,
+      companion_name: "Yunqiao",
+      support_preference: "listen",
+      onboarding_complete: true
+    }
+  });
+}
+
 function renderOutbox(overrides: Record<string, unknown> = {}) {
   const sendChat = vi
     .fn<(payload: CompanionChatRequest) => Promise<CompanionChatResponse>>()
@@ -97,6 +113,7 @@ describe("useCompanionOutbox", () => {
   });
 
   afterEach(() => {
+    clearAuth();
     disposeAllCompanionOutboxes({ clearStorage: true });
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -487,6 +504,170 @@ describe("useCompanionOutbox", () => {
     });
   });
 
+  it("recreates a missing conversation and migrates ordered drafts to new ids in a new scope", async () => {
+    const nextConversationId = "conversation-2";
+    const recreateConversation = vi.fn().mockResolvedValue(nextConversationId);
+    const onScopeMigrated = vi.fn();
+    const initialSend = vi
+      .fn()
+      .mockRejectedValue(trustedError(404, "conversation_not_found"));
+    const hook = renderOutbox({
+      sendChat: initialSend,
+      recreateConversation,
+      onScopeMigrated
+    });
+    let oldIds: string[] = [];
+    act(() => {
+      oldIds = [
+        hook.result.current.enqueue({
+          message: "first body",
+          supportMode: "comfort",
+          followUpMemoryId: followUpId
+        }).requestId,
+        hook.result.current.enqueue({
+          message: "second body",
+          supportMode: "problem_solve"
+        }).requestId
+      ];
+    });
+
+    await waitFor(() =>
+      expect(onScopeMigrated).toHaveBeenCalledWith({
+        accountId,
+        previousConversationId: conversationId,
+        conversationId: nextConversationId
+      })
+    );
+    expect(recreateConversation).toHaveBeenCalledTimes(1);
+    expect(getOutboxSnapshot(accountId, conversationId)).toEqual({
+      turns: [],
+      recoveryDrafts: []
+    });
+    const migrated = getOutboxSnapshot(accountId, nextConversationId).turns;
+    expect(migrated.map(({ message, supportMode, followUpMemoryId, status }) => ({
+      message,
+      supportMode,
+      followUpMemoryId,
+      status
+    }))).toEqual([
+      {
+        message: "first body",
+        supportMode: "comfort",
+        followUpMemoryId: followUpId,
+        status: "queued"
+      },
+      {
+        message: "second body",
+        supportMode: "problem_solve",
+        followUpMemoryId: undefined,
+        status: "queued"
+      }
+    ]);
+    expect(migrated.map((turn) => turn.requestId)).not.toEqual(oldIds);
+
+    const migratedSend = vi.fn(async (payload) => resultFor(payload));
+    renderHook(() =>
+      useCompanionOutbox({
+        accountId,
+        conversationId: nextConversationId,
+        companionName: "Yunqiao",
+        sendChat: migratedSend,
+        reconcileChat: vi.fn()
+      })
+    );
+    await waitFor(() => expect(migratedSend).toHaveBeenCalledTimes(2));
+    expect(migratedSend.mock.calls.map(([payload]) => payload.request_id)).toEqual(
+      migrated.map((turn) => turn.requestId)
+    );
+    expect(
+      migratedSend.mock.calls.some(([payload]) => oldIds.includes(payload.request_id))
+    ).toBe(false);
+  });
+
+  it("stops repeated unavailable outcomes after a not_found reconciliation", async () => {
+    const conversationSend = vi
+      .fn()
+      .mockRejectedValue(trustedError(409, "conversation_unavailable"));
+    const recreateConversation = vi.fn().mockResolvedValue("conversation-2");
+    const conversationHook = renderOutbox({
+      sendChat: conversationSend,
+      reconcileChat: vi.fn().mockResolvedValue({ status: "not_found" }),
+      recreateConversation
+    });
+    act(() => conversationHook.result.current.enqueue({ message: "rebuild once" }));
+    await waitFor(() =>
+      expect(conversationHook.result.current.turns[0].status).toBe("unknown")
+    );
+    await act(async () => conversationHook.result.current.reconcileNow());
+    await waitFor(() => expect(recreateConversation).toHaveBeenCalledTimes(1));
+    expect(conversationSend).toHaveBeenCalledTimes(2);
+
+    disposeAllCompanionOutboxes({ clearStorage: true });
+    const followUpSend = vi
+      .fn()
+      .mockRejectedValue(trustedError(409, "follow_up_unavailable"));
+    const followUpHook = renderOutbox({
+      sendChat: followUpSend,
+      reconcileChat: vi.fn().mockResolvedValue({ status: "not_found" })
+    });
+    act(() => {
+      followUpHook.result.current.enqueue({
+        message: "confirm removal",
+        followUpMemoryId: followUpId
+      });
+      followUpHook.result.current.enqueue({ message: "must stay queued" });
+    });
+    await waitFor(() =>
+      expect(followUpHook.result.current.turns[0].status).toBe("unknown")
+    );
+    await act(async () => followUpHook.result.current.reconcileNow());
+
+    expect(followUpHook.result.current.turns[0]).toMatchObject({
+      message: "confirm removal",
+      status: "failed"
+    });
+    expect(followUpHook.result.current.turns[0].followUpMemoryId).toBeUndefined();
+    expect(followUpHook.result.current.error).toMatchObject({
+      code: "follow_up_unavailable",
+      action: "confirm_without_follow_up"
+    });
+    expect(followUpSend).toHaveBeenCalledTimes(2);
+    expect(followUpHook.result.current.turns[1].message).toBe("must stay queued");
+  });
+
+  it("does not schedule restored turns while recovery drafts need acknowledgement", async () => {
+    const key = `companion.outbox.${encodeURIComponent(accountId)}/${encodeURIComponent(conversationId)}`;
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        turns: [
+          {
+            accountId,
+            conversationId,
+            requestId: "11111111-1111-4111-8111-111111111111",
+            message: "wait behind recovery",
+            createdAt: "2026-07-21T00:00:00.000Z",
+            status: "queued"
+          }
+        ],
+        recoveryDrafts: [
+          {
+            reason: "request_id_conflict",
+            message: "confirm me",
+            createdAt: "2026-07-21T00:00:01.000Z"
+          }
+        ]
+      })
+    );
+    loadProductChatOutbox(accountId, conversationId, true);
+    const hook = renderOutbox();
+    await act(async () => Promise.resolve());
+    expect(hook.sendChat).not.toHaveBeenCalled();
+
+    act(() => hook.result.current.acknowledgeRecovery(0));
+    await waitFor(() => expect(hook.sendChat).toHaveBeenCalledTimes(1));
+  });
+
   it("marks an invalid follow-up failed, removes the claim, and retries only with a new id", async () => {
     const sendChat = vi
       .fn()
@@ -530,5 +711,104 @@ describe("useCompanionOutbox", () => {
 
     expect(onResult).not.toHaveBeenCalled();
     expect(getOutboxSnapshot(accountId, conversationId).turns).toEqual([]);
+  });
+
+  it("uses public account switching to isolate a new scope from late old-account work", async () => {
+    const oldPending = deferred<CompanionChatResponse>();
+    const oldSend = vi.fn().mockReturnValue(oldPending.promise);
+    const oldResult = vi.fn();
+    authenticate(accountId);
+    const oldHook = renderOutbox({ sendChat: oldSend, onResult: oldResult });
+    act(() => {
+      oldHook.result.current.enqueue({ message: "old in flight" });
+      oldHook.result.current.enqueue({ message: "old queued" });
+    });
+    await waitFor(() => expect(oldSend).toHaveBeenCalledTimes(1));
+
+    authenticate("account-2");
+    const newSend = vi.fn(async (payload) => resultFor(payload));
+    const newResult = vi.fn();
+    const newHook = renderHook(() =>
+      useCompanionOutbox({
+        accountId: "account-2",
+        conversationId: "conversation-new",
+        companionName: "Yunqiao",
+        sendChat: newSend,
+        reconcileChat: vi.fn(),
+        onResult: newResult
+      })
+    );
+    act(() => newHook.result.current.enqueue({ message: "new account" }));
+    await waitFor(() => expect(newResult).toHaveBeenCalledTimes(1));
+
+    const oldPayload = oldSend.mock.calls[0][0];
+    oldPending.resolve(resultFor(oldPayload));
+    await act(async () => Promise.resolve());
+
+    expect(oldResult).not.toHaveBeenCalled();
+    expect(oldSend).toHaveBeenCalledTimes(1);
+    expect(getOutboxSnapshot(accountId, conversationId).turns).toEqual([]);
+    expect(newSend).toHaveBeenCalledTimes(1);
+    expect(newResult.mock.calls[0][0].user_message.content).toBe("new account");
+  });
+
+  it("uses public logout and client 401 cleanup to cancel queued account work", async () => {
+    const logoutPending = deferred<CompanionChatResponse>();
+    authenticate(accountId);
+    const logoutHook = renderOutbox({ sendChat: vi.fn().mockReturnValue(logoutPending.promise) });
+    act(() => {
+      logoutHook.result.current.enqueue({ message: "logout active" });
+      logoutHook.result.current.enqueue({ message: "logout queued" });
+    });
+    await waitFor(() => expect(logoutHook.result.current.turns[0].status).toBe("sending"));
+    clearAuth();
+    expect(getOutboxSnapshot(accountId, conversationId).turns).toEqual([]);
+
+    authenticate(accountId);
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Authentication required." }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" }
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const unauthorizedResult = vi.fn();
+    const unauthorizedHook = renderOutbox({
+      sendChat: (payload: CompanionChatRequest) =>
+        apiRequest<CompanionChatResponse>("/api/v1/chat", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        }),
+      onResult: unauthorizedResult
+    });
+    act(() => {
+      unauthorizedHook.result.current.enqueue({ message: "401 active" });
+      unauthorizedHook.result.current.enqueue({ message: "401 queued" });
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(getOutboxSnapshot(accountId, conversationId).turns).toEqual([])
+    );
+    expect(unauthorizedResult).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [403, "onboarding_required", "complete_onboarding"],
+    [409, "request_abandoned", "retry"]
+  ])("classifies trusted %s %s as a terminal failed head", async (status, detail, action) => {
+    const sendChat = vi.fn().mockRejectedValue(trustedError(status, detail));
+    const hook = renderOutbox({
+      sendChat
+    });
+    act(() => {
+      hook.result.current.enqueue({ message: "terminal head" });
+      hook.result.current.enqueue({ message: "do not dispatch" });
+    });
+
+    await waitFor(() => expect(hook.result.current.turns[0].status).toBe("failed"));
+    expect(hook.result.current.error).toMatchObject({ code: detail, action });
+    expect(sendChat).toHaveBeenCalledTimes(1);
   });
 });
