@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
+from app.companion.names import normalize_companion_name
 from app.db.models import CompanionMemory, Conversation, MemoryProposal, Message, User
 
 
@@ -61,8 +62,23 @@ class LoginRequest(APIModel):
 
 
 class OnboardingRequest(APIModel):
+    companion_name: str
     support_preference: SupportPreference
     ai_disclosure_acknowledged: StrictBool
+
+    @field_validator("companion_name", mode="before")
+    @classmethod
+    def normalize_name(cls, value: object) -> object:
+        return normalize_companion_name(value) if isinstance(value, str) else value
+
+
+class CompanionProfileRequest(APIModel):
+    companion_name: str
+
+    @field_validator("companion_name", mode="before")
+    @classmethod
+    def normalize_name(cls, value: object) -> object:
+        return normalize_companion_name(value) if isinstance(value, str) else value
 
 
 class PreferenceRequest(APIModel):
@@ -76,6 +92,7 @@ class DeleteAccountRequest(APIModel):
 class UserResponse(APIModel):
     id: str
     email: str
+    companion_name: str | None
     support_preference: SupportPreference | None
     onboarding_complete: bool
 
@@ -84,10 +101,12 @@ class UserResponse(APIModel):
         return cls(
             id=user.id,
             email=user.email_normalized,
+            companion_name=user.companion_name,
             support_preference=user.support_preference,
             onboarding_complete=(
                 user.support_preference is not None
                 and user.ai_disclosure_acknowledged_at is not None
+                and _is_valid_companion_name(user.companion_name)
             ),
         )
 
@@ -251,3 +270,13 @@ class MemoryProposalPageResponse(APIModel):
 class MemoryPageResponse(APIModel):
     items: list[MemoryResponse]
     next_cursor: str | None
+
+
+def _is_valid_companion_name(value: str | None) -> bool:
+    if value is None:
+        return False
+    try:
+        normalize_companion_name(value)
+    except ValueError:
+        return False
+    return True

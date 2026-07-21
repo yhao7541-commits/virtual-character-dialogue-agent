@@ -201,6 +201,7 @@ def test_registration_persists_only_password_and_token_hashes_with_consent(
         assert stored_user.password_hash.startswith("$argon2")
         assert verify_password(PASSWORD, stored_user.password_hash) is True
         assert stored_user.adult_confirmed_at is not None
+        assert stored_user.companion_name is None
         assert stored_user.terms_version == "terms-v1"
         assert stored_user.privacy_version == "privacy-v1"
         assert stored_session.user_id == stored_user.id
@@ -398,15 +399,18 @@ def test_complete_onboarding_accepts_supported_preferences(
     updated_user = service.complete_onboarding(
         raw_token,
         support_preference,
+        "  晚星  ",
         ai_disclosure_acknowledged=True,
     )
 
     assert updated_user.id == user.id
+    assert updated_user.companion_name == "晚星"
     assert updated_user.support_preference == support_preference
     assert updated_user.ai_disclosure_acknowledged_at is not None
     with session_factory() as database_session:
         stored_user = database_session.get(User, user.id)
         assert stored_user is not None
+        assert stored_user.companion_name == "晚星"
         assert stored_user.support_preference == support_preference
         assert stored_user.ai_disclosure_acknowledged_at is not None
 
@@ -418,23 +422,33 @@ def test_complete_onboarding_rejects_invalid_or_unauthenticated_requests(
     user, raw_token = register(service)
 
     with pytest.raises(AuthError, match="Onboarding could not be completed"):
-        service.complete_onboarding(raw_token, "give_advice")
+        service.complete_onboarding(raw_token, "give_advice", "晚星")
     with pytest.raises(AuthError, match="Onboarding could not be completed"):
         service.complete_onboarding(
             raw_token,
             "listen",
+            "晚星",
             ai_disclosure_acknowledged=False,
+        )
+    with pytest.raises(AuthError, match="Onboarding could not be completed"):
+        service.complete_onboarding(
+            raw_token,
+            "listen",
+            "   ",
+            ai_disclosure_acknowledged=True,
         )
     with pytest.raises(AuthenticationError, match="Authentication required"):
         service.complete_onboarding(
             "unknown-token",
             "listen",
+            "晚星",
             ai_disclosure_acknowledged=True,
         )
 
     with session_factory() as database_session:
         stored_user = database_session.get(User, user.id)
         assert stored_user is not None
+        assert stored_user.companion_name is None
         assert stored_user.support_preference is None
         assert stored_user.ai_disclosure_acknowledged_at is None
 
@@ -446,11 +460,12 @@ def test_complete_onboarding_requires_explicit_ai_disclosure_acknowledgement(
     user, raw_token = register(service)
 
     with pytest.raises(AuthError, match="Onboarding could not be completed"):
-        service.complete_onboarding(raw_token, "listen")
+        service.complete_onboarding(raw_token, "listen", "晚星")
 
     with session_factory() as database_session:
         stored_user = database_session.get(User, user.id)
         assert stored_user is not None
+        assert stored_user.companion_name is None
         assert stored_user.support_preference is None
         assert stored_user.ai_disclosure_acknowledged_at is None
 
@@ -488,6 +503,57 @@ def test_update_support_preference_rejects_invalid_or_unauthenticated_requests(
         assert stored_user is not None
         assert stored_user.support_preference is None
         assert stored_user.ai_disclosure_acknowledged_at is None
+
+
+def test_update_companion_name_normalizes_and_updates_only_current_user(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    first_user, first_token = register(service, "first@example.com")
+    second_user, second_token = register(service, "second@example.com")
+    service.complete_onboarding(
+        first_token,
+        "comfort",
+        "晚星",
+        ai_disclosure_acknowledged=True,
+    )
+    service.complete_onboarding(
+        second_token,
+        "listen",
+        "月见",
+        ai_disclosure_acknowledged=True,
+    )
+
+    updated_user = service.update_companion_name(first_token, "  Ｌｕｎａ１２  ")
+
+    assert updated_user.id == first_user.id
+    assert updated_user.companion_name == "Luna12"
+    with session_factory() as database_session:
+        stored_first = database_session.get(User, first_user.id)
+        stored_second = database_session.get(User, second_user.id)
+        assert stored_first is not None
+        assert stored_second is not None
+        assert stored_first.companion_name == "Luna12"
+        assert stored_first.support_preference == "comfort"
+        assert stored_first.ai_disclosure_acknowledged_at is not None
+        assert stored_second.companion_name == "月见"
+
+
+def test_update_companion_name_rejects_invalid_or_unauthenticated_requests(
+    service: AuthService,
+    session_factory: sessionmaker[Session],
+) -> None:
+    user, raw_token = register(service)
+
+    with pytest.raises(AuthError, match="Companion profile could not be updated"):
+        service.update_companion_name(raw_token, "   ")
+    with pytest.raises(AuthenticationError, match="Authentication required"):
+        service.update_companion_name("unknown-token", "晚星")
+
+    with session_factory() as database_session:
+        stored_user = database_session.get(User, user.id)
+        assert stored_user is not None
+        assert stored_user.companion_name is None
 
 
 def test_delete_account_requires_current_password_and_revokes_all_sessions(

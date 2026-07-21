@@ -29,6 +29,7 @@ from app.companion.modes import (
     SupportModeSource,
     select_support_mode,
 )
+from app.companion.names import normalize_companion_name
 from app.companion.prompts import (
     CompanionHistoryMessage,
     CompanionMemory as PromptMemory,
@@ -688,6 +689,12 @@ class ChatService:
             or user.ai_disclosure_acknowledged_at is None
         ):
             raise OnboardingRequired("onboarding_required")
+        try:
+            if user.companion_name is None:
+                raise ValueError
+            normalize_companion_name(user.companion_name)
+        except (TypeError, ValueError):
+            raise OnboardingRequired("onboarding_required") from None
         return user
 
     @staticmethod

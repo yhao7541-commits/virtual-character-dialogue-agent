@@ -55,6 +55,14 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_registration_returns_null_companion_name(product_client) -> None:
+    client, _ = product_client
+
+    registered = register(client)
+
+    assert registered["user"]["companion_name"] is None
+
+
 def test_onboarding_requires_explicit_disclosure_and_completes_user(
     product_client,
 ) -> None:
@@ -67,6 +75,7 @@ def test_onboarding_requires_explicit_disclosure_and_completes_user(
         "/api/v1/onboarding",
         headers=bearer(token),
         json={
+            "companion_name": "晚星",
             "support_preference": "listen",
             "ai_disclosure_acknowledged": False,
         },
@@ -75,6 +84,7 @@ def test_onboarding_requires_explicit_disclosure_and_completes_user(
         "/api/v1/onboarding",
         headers=bearer(token),
         json={
+            "companion_name": "  Ｌｕｎａ１２  ",
             "support_preference": "comfort",
             "ai_disclosure_acknowledged": True,
         },
@@ -84,6 +94,7 @@ def test_onboarding_requires_explicit_disclosure_and_completes_user(
     assert before.json()["onboarding_complete"] is False
     assert rejected.status_code == 400
     assert completed.status_code == 200
+    assert completed.json()["companion_name"] == "Luna12"
     assert completed.json()["support_preference"] == "comfort"
     assert completed.json()["onboarding_complete"] is True
 
@@ -100,6 +111,7 @@ def test_onboarding_accepts_only_supported_preferences(
         "/api/v1/onboarding",
         headers=bearer(token),
         json={
+            "companion_name": "晚星",
             "support_preference": support_preference,
             "ai_disclosure_acknowledged": True,
         },
@@ -107,6 +119,108 @@ def test_onboarding_accepts_only_supported_preferences(
 
     assert response.status_code == 200
     assert response.json()["support_preference"] == support_preference
+
+
+def test_onboarding_rejects_invalid_name_without_partial_update(product_client) -> None:
+    client, session_factory = product_client
+    token = register(client)["access_token"]
+
+    response = client.post(
+        "/api/v1/onboarding",
+        headers=bearer(token),
+        json={
+            "companion_name": "   ",
+            "support_preference": "comfort",
+            "ai_disclosure_acknowledged": True,
+        },
+    )
+
+    assert response.status_code == 422
+    with session_factory() as database_session:
+        stored_user = database_session.execute(select(User)).scalar_one()
+    assert stored_user.companion_name is None
+    assert stored_user.support_preference is None
+    assert stored_user.ai_disclosure_acknowledged_at is None
+
+
+def test_user_is_not_onboarded_without_companion_name(product_client) -> None:
+    client, session_factory = product_client
+    registered = register(client)
+    token = registered["access_token"]
+    user_id = registered["user"]["id"]
+    with session_factory.begin() as database_session:
+        stored_user = database_session.get(User, user_id)
+        assert stored_user is not None
+        stored_user.support_preference = "listen"
+        stored_user.ai_disclosure_acknowledged_at = stored_user.created_at
+
+    response = client.get("/api/v1/me", headers=bearer(token))
+
+    assert response.status_code == 200
+    assert response.json()["companion_name"] is None
+    assert response.json()["onboarding_complete"] is False
+
+
+def test_companion_profile_update_is_owner_scoped_and_preserves_onboarding(
+    product_client,
+) -> None:
+    client, session_factory = product_client
+    first = register(client, "first@example.com")
+    second = register(client, "second@example.com")
+    first_token = first["access_token"]
+    second_token = second["access_token"]
+    for token, companion_name, preference in (
+        (first_token, "晚星", "comfort"),
+        (second_token, "月见", "listen"),
+    ):
+        response = client.post(
+            "/api/v1/onboarding",
+            headers=bearer(token),
+            json={
+                "companion_name": companion_name,
+                "support_preference": preference,
+                "ai_disclosure_acknowledged": True,
+            },
+        )
+        assert response.status_code == 200
+
+    updated = client.patch(
+        "/api/v1/me/companion-profile",
+        headers=bearer(first_token),
+        json={"companion_name": "  Ｌｕｎａ１２  "},
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["companion_name"] == "Luna12"
+    assert updated.json()["support_preference"] == "comfort"
+    assert updated.json()["onboarding_complete"] is True
+    assert client.get("/api/v1/me", headers=bearer(second_token)).json()[
+        "companion_name"
+    ] == "月见"
+    with session_factory() as database_session:
+        stored_first = database_session.get(User, first["user"]["id"])
+        assert stored_first is not None
+        assert stored_first.support_preference == "comfort"
+        assert stored_first.ai_disclosure_acknowledged_at is not None
+
+
+def test_companion_profile_rejects_invalid_and_extra_fields(product_client) -> None:
+    client, _ = product_client
+    registered = register(client)
+    token = registered["access_token"]
+
+    invalid = client.patch(
+        "/api/v1/me/companion-profile",
+        headers=bearer(token),
+        json={"companion_name": "   "},
+    )
+    extra = client.patch(
+        "/api/v1/me/companion-profile",
+        headers=bearer(token),
+        json={"companion_name": "晚星", "user_id": registered["user"]["id"]},
+    )
+
+    assert invalid.status_code == extra.status_code == 422
 
 
 def test_preferences_update_does_not_forge_ai_disclosure(product_client) -> None:
@@ -226,6 +340,7 @@ def test_account_endpoints_require_bearer_authentication(product_client) -> None
         client.post(
             "/api/v1/onboarding",
             json={
+                "companion_name": "晚星",
                 "support_preference": "listen",
                 "ai_disclosure_acknowledged": True,
             },
@@ -233,6 +348,10 @@ def test_account_endpoints_require_bearer_authentication(product_client) -> None
         client.patch(
             "/api/v1/me/preferences",
             json={"support_preference": "listen"},
+        ),
+        client.patch(
+            "/api/v1/me/companion-profile",
+            json={"companion_name": "晚星"},
         ),
         client.request(
             "DELETE",

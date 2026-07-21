@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.passwords import hash_password, verify_password
 from app.auth.tokens import generate_session_token, hash_session_token
+from app.companion.names import normalize_companion_name
 from app.core.config import Settings
 from app.db.base import utc_now
 from app.db.models import AuthSession, User
@@ -19,6 +20,7 @@ _REGISTRATION_ERROR = "Registration could not be completed."
 _LOGIN_ERROR = "Invalid email or password."
 _AUTHENTICATION_REQUIRED = "Authentication required."
 _ONBOARDING_ERROR = "Onboarding could not be completed."
+_COMPANION_PROFILE_ERROR = "Companion profile could not be updated."
 _ACCOUNT_DELETION_ERROR = "Account deletion could not be completed."
 _SUPPORT_PREFERENCES = frozenset({"listen", "comfort", "problem_solve"})
 _DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-login-verification")
@@ -168,6 +170,7 @@ class AuthService:
         self,
         raw_token: str,
         support_preference: str,
+        companion_name: str,
         ai_disclosure_acknowledged: bool = False,
     ) -> User:
         if (
@@ -175,14 +178,37 @@ class AuthService:
             or not ai_disclosure_acknowledged
         ):
             raise AuthError(_ONBOARDING_ERROR)
+        try:
+            normalized_companion_name = normalize_companion_name(companion_name)
+        except (TypeError, ValueError):
+            raise AuthError(_ONBOARDING_ERROR) from None
 
         now = utc_now()
         with self._session_factory.begin() as database_session:
             user = self._active_user(database_session, raw_token, now)
             if user is None:
                 raise AuthenticationError(_AUTHENTICATION_REQUIRED)
+            user.companion_name = normalized_companion_name
             user.support_preference = support_preference
             user.ai_disclosure_acknowledged_at = now
+
+        return user
+
+    def update_companion_name(
+        self,
+        raw_token: str,
+        companion_name: str,
+    ) -> User:
+        try:
+            normalized_companion_name = normalize_companion_name(companion_name)
+        except (TypeError, ValueError):
+            raise AuthError(_COMPANION_PROFILE_ERROR) from None
+
+        with self._session_factory.begin() as database_session:
+            user = self._active_user(database_session, raw_token, utc_now())
+            if user is None:
+                raise AuthenticationError(_AUTHENTICATION_REQUIRED)
+            user.companion_name = normalized_companion_name
 
         return user
 

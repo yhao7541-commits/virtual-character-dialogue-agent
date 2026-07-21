@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 
 from app.api.v1.schemas import (
+    CompanionProfileRequest,
     DeleteAccountRequest,
     OnboardingRequest,
     PreferenceRequest,
@@ -33,6 +34,24 @@ def get_me(user: Annotated[User, Depends(require_user)]) -> UserResponse:
     return UserResponse.from_user(user)
 
 
+@router.patch("/me/companion-profile", response_model=UserResponse)
+def update_companion_profile(
+    request: CompanionProfileRequest,
+    account: Annotated[AuthenticatedAccount, Depends(require_account)],
+    service: Annotated[AuthService, Depends(get_auth_service)],
+) -> UserResponse:
+    try:
+        user = service.update_companion_name(
+            account.raw_token,
+            request.companion_name,
+        )
+    except AuthenticationError:
+        raise _authentication_error() from None
+    except AuthError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
+    return UserResponse.from_user(user)
+
+
 @router.post("/onboarding", response_model=UserResponse)
 def complete_onboarding(
     request: OnboardingRequest,
@@ -48,6 +67,7 @@ def complete_onboarding(
         user = service.complete_onboarding(
             account.raw_token,
             request.support_preference,
+            request.companion_name,
             ai_disclosure_acknowledged=True,
         )
     except AuthenticationError:

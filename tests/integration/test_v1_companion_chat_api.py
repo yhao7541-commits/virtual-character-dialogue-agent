@@ -6,13 +6,14 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
 
 from app.agent.orchestrator import ProductGeneration
 from app.companion.constants import load_companion_persona
 from app.companion.modes import SupportModeClassification
 from app.core.config import Settings
 from app.db.base import Base
-from app.db.models import CompanionMemory, MemoryProposal, Message
+from app.db.models import ChatRequest, CompanionMemory, MemoryProposal, Message, User
 from app.db.session import create_session_factory
 from app.main import create_app
 
@@ -76,6 +77,7 @@ def register_and_onboard(client: TestClient, email: str):
         "/api/v1/onboarding",
         headers=headers,
         json={
+            "companion_name": "晚星",
             "support_preference": "listen",
             "ai_disclosure_acknowledged": True,
         },
@@ -87,6 +89,35 @@ def register_and_onboard(client: TestClient, email: str):
         json={"companion_id": "character_001"},
     ).json()
     return headers, conversation["id"]
+
+
+def test_chat_requires_valid_companion_name_before_starting_request(
+    product_client,
+) -> None:
+    client, generator, factory = product_client
+    headers, conversation_id = register_and_onboard(client, "nameless@example.com")
+    user_id = client.get("/api/v1/me", headers=headers).json()["id"]
+    with factory.begin() as session:
+        stored_user = session.get(User, user_id)
+        assert stored_user is not None
+        stored_user.companion_name = None
+
+    response = client.post(
+        "/api/v1/chat",
+        headers=headers,
+        json={
+            "conversation_id": conversation_id,
+            "request_id": str(uuid4()),
+            "message": "hello",
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "onboarding_required"}
+    assert generator.calls == 0
+    with factory() as session:
+        request_count = session.scalar(select(func.count()).select_from(ChatRequest))
+    assert request_count == 0
 
 
 def test_chat_api_replays_committed_response_without_regeneration(product_client) -> None:

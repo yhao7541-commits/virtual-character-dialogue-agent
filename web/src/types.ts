@@ -131,6 +131,7 @@ export type SupportPreference = "listen" | "comfort" | "problem_solve";
 export type AuthUser = {
   id: string;
   email: string;
+  companion_name: string | null;
   support_preference: SupportPreference | null;
   onboarding_complete: boolean;
 };
@@ -156,8 +157,13 @@ export type LoginRequest = {
 };
 
 export type OnboardingRequest = {
+  companion_name: string;
   support_preference: SupportPreference;
   ai_disclosure_acknowledged: boolean;
+};
+
+export type CompanionProfileRequest = {
+  companion_name: string;
 };
 
 export type Conversation = {

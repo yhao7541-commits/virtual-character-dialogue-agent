@@ -1,6 +1,8 @@
 import type {
+  AuthUser,
   CompanionChatRequest,
   CompanionChatResponse,
+  CompanionProfileRequest,
   Conversation,
   Memory,
   MemoryPage,
@@ -46,6 +48,15 @@ export function sendCompanionChat(
 ): Promise<CompanionChatResponse> {
   return apiRequest("/api/v1/chat", {
     method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export function updateCompanionProfile(
+  payload: CompanionProfileRequest
+): Promise<AuthUser> {
+  return apiRequest("/api/v1/me/companion-profile", {
+    method: "PATCH",
     body: JSON.stringify(payload)
   });
 }
