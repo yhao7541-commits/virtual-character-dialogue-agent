@@ -3,6 +3,10 @@ import { FormEvent, useState } from "react";
 import { completeOnboarding } from "../api/authApi";
 import { setAuthUser } from "../stores/authStore";
 import type { SupportPreference } from "../types";
+import {
+  normalizeCompanionName,
+  validateCompanionName
+} from "../utils/companionName";
 
 const PREFERENCES: Array<{
   description: string;
@@ -27,6 +31,7 @@ const PREFERENCES: Array<{
 ];
 
 export default function OnboardingPage() {
+  const [companionName, setCompanionName] = useState("");
   const [preference, setPreference] = useState<SupportPreference | null>(null);
   const [aiAcknowledged, setAiAcknowledged] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -34,6 +39,11 @@ export default function OnboardingPage() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const companionNameError = validateCompanionName(companionName);
+    if (companionNameError) {
+      setError(companionNameError);
+      return;
+    }
     if (!preference || !aiAcknowledged) {
       setError("请选择陪伴偏好，并确认你了解 AI 的身份与服务边界。");
       return;
@@ -43,6 +53,7 @@ export default function OnboardingPage() {
     setSubmitting(true);
     try {
       setAuthUser(await completeOnboarding({
+        companion_name: normalizeCompanionName(companionName),
         support_preference: preference,
         ai_disclosure_acknowledged: aiAcknowledged
       }));
@@ -65,6 +76,17 @@ export default function OnboardingPage() {
           </p>
         </div>
         <form className="product-form" onSubmit={handleSubmit}>
+          <label>
+            给你的陪伴者起个名字
+            <input
+              autoComplete="off"
+              name="companion_name"
+              onChange={(event) => setCompanionName(event.target.value)}
+              placeholder="例如：晚星"
+              type="text"
+              value={companionName}
+            />
+          </label>
           <fieldset className="preference-fieldset">
             <legend>选择一个主要陪伴偏好</legend>
             <div className="preference-grid">

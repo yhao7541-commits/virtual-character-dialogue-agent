@@ -6,7 +6,6 @@ import type {
   RegisterRequest
 } from "../types";
 import { apiRequest } from "./client";
-import { COMPANION_NAME } from "./companionApi";
 
 export function register(payload: RegisterRequest): Promise<AuthResponse> {
   return apiRequest<AuthResponse>("/api/v1/auth/register", {
@@ -32,15 +31,9 @@ export function getMe(): Promise<AuthUser> {
   return apiRequest<AuthUser>("/api/v1/me");
 }
 
-export function completeOnboarding(
-  payload: OnboardingRequest | Omit<OnboardingRequest, "companion_name">
-): Promise<AuthUser> {
+export function completeOnboarding(payload: OnboardingRequest): Promise<AuthUser> {
   return apiRequest<AuthUser>("/api/v1/onboarding", {
     method: "POST",
-    body: JSON.stringify({
-      ...payload,
-      companion_name:
-        "companion_name" in payload ? payload.companion_name : COMPANION_NAME
-    })
+    body: JSON.stringify(payload)
   });
 }
