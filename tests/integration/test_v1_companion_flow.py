@@ -86,6 +86,7 @@ def register_and_onboard(client: TestClient, email: str) -> dict[str, str]:
         "/api/v1/onboarding",
         headers=headers,
         json={
+            "companion_name": "晚星",
             "support_preference": "listen",
             "ai_disclosure_acknowledged": True,
         },
