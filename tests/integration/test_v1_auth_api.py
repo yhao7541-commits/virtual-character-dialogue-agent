@@ -73,6 +73,7 @@ def test_register_returns_minimal_user_and_stores_only_hashes(product_client) ->
     assert payload["user"] == {
         "id": payload["user"]["id"],
         "email": "user@example.com",
+        "companion_name": None,
         "support_preference": None,
         "onboarding_complete": False,
     }
