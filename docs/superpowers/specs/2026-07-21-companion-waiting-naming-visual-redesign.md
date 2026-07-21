@@ -186,20 +186,42 @@ FIFO 与单请求保证限定为同一标签页内的同一账户/会话。调�
 | 403 / `onboarding_required` | no-claim terminal | 返回引导；断言无 ChatRequest |
 | 404 / `conversation_not_found` | no-claim terminal | 重建会话和全部 ID；断言无 ChatRequest |
 | 404 / `follow_up_not_found` | no-claim terminal | 移除回访关联并等待用户确认新 ID；断言无 ChatRequest |
-| 409 / `request_in_progress` | unknown | 原 ID reconciliation，队列暂停 |
+| 409 / `request_in_progress` | unknown | 调用协调接口，队列暂停 |
 | 409 / `request_abandoned` | failed terminal | 原记录已 CAS failed，可新 ID 或放弃 |
 | 409 / `conversation_unavailable`、`follow_up_unavailable` | 待 reconciliation | 第一次响应仍 unknown；同 ID 再次返回且集成测试证明 no-claim/failed 后才进入 failed |
 | 409 / `request_id_conflict` | corrupt terminal | 不自动继续；清理作用域请求 ID，保留正文人工确认 |
-| 503，包括 `reply_provider_failed`、`persistence_failed` | unknown | 即使有 JSON detail 也不能假定失败状态已持久化；原 ID 重试直至 200 或 `request_abandoned` |
-| 408、429、502、504、其他 5xx、status 0、abort、解析失败、HTML | unknown | 原 ID reconciliation，队列暂停 |
+| 503，包括 `reply_provider_failed`、`persistence_failed` | unknown | 即使有 JSON detail 也不能假定失败状态已持久化；调用协调接口，只有其 failed/succeeded 才解除 |
+| 408、429、502、504、其他 5xx、status 0、abort、解析失败、HTML | unknown | 调用协调接口，队列暂停 |
 
 前端只信任同源 `/api/v1/chat` 返回且 `Content-Type` 为 JSON、schema 与 status/detail 组合完全匹配的应用错误；其他响应全部进入 unknown。
 
 `request_id_conflict` 表示本地数据损坏或 ID/payload 不一致，不能自动重试或继续队列，必须清除该作用域发件箱并保留正文供用户重新确认。
 
-`unknown` 队首不能“放弃并继续”，因为前端无法取消仍可能执行的服务端工作。恢复时自动 reconciliation 使用 2、4、8、16、30 秒退避，离线时暂停；用户可随时手动“重新确认”。达到 `CHAT_REQUEST_TIMEOUT_SECONDS` 也不能仅靠客户端时钟判定失败，仍必须让服务端同 ID replay 返回 `request_abandoned` 或成功结果。
+为区分“503 但失败状态已持久化”和“503 且状态仍不确定”，新增只读语义的专用协调接口：
 
-角色改名采用“发送时最新值”：`queued` 项不冻结名字；变为 `sending` 时把当前账户名字写入 `companionNameAtDispatch`，等待气泡在该轮完成前使用该快照，后端在请求开始时从数据库读取同一时点的最新账户名字。发送中改名会立即更新页面标题，但不改写当前等待气泡；下一条队列消息使用新名字。
+```text
+POST /api/v1/chat-requests/{request_id}/reconcile
+```
+
+请求体复用原始 `CompanionChatRequest`；路径和 body 的 request ID 必须一致。服务端重新计算 fingerprint，并只检查该账户和 request ID，不启动生成：
+
+```ts
+type ChatReconciliation =
+  | { status: "not_found" }
+  | { status: "in_progress"; retry_after_seconds: number }
+  | { status: "failed"; failure_code: string }
+  | { status: "succeeded"; result: CompanionChatResponse };
+```
+
+- `not_found` 表示协调时没有记录；客户端仍以原 payload/ID 重发 `/chat`，即使原请求稍后到达也由唯一键和 fingerprint 幂等收敛；
+- `in_progress` 返回基于服务端创建时间的重试建议；达到 `CHAT_REQUEST_TIMEOUT_SECONDS` 时，协调接口复用现有 CAS，把陈旧记录转为 `failed/request_abandoned` 后返回 failed；
+- `failed` 只在数据库记录已经持久化为 failed 时返回，因此包括已落库的 `reply_provider_failed`、`persistence_failed`；
+- `succeeded` 从已提交记录重建完整结果，前端不需要再次调用生成接口；
+- fingerprint 不一致返回 `409 request_id_conflict`，不泄露其他 payload 或结果；其他账户访问不存在和不属于自己的 ID 都返回相同 404。
+
+`unknown` 队首不能“放弃并继续”，因为前端无法取消仍可能执行的服务端工作。恢复时自动调用 reconciliation 接口，使用 2、4、8、16、30 秒退避，离线时暂停；用户可随时手动“重新确认”。前端不再依据第一次 503 的 detail 判断终态；只有 reconciliation 的 `failed`/`succeeded` 才解除 unknown。达到超时也不能仅靠客户端时钟判定失败，必须由服务端协调接口完成 CAS 或返回成功结果。
+
+角色改名采用“各自读取时最新值”，不承诺前后端原子同一时点：`queued` 项不冻结名字；变为 `sending` 时把当时前端账户名字写入 `companionNameAtDispatch`，该值只保证当前等待气泡的视觉稳定。后端在实际构建上下文时独立读取数据库最新名字；如果改名 PATCH 恰好发生在两次读取之间，当前等待气泡可以显示旧名，而本轮生成使用新名，这是接受的短暂竞态。发送中改名会立即更新页面标题，不改写当前等待气泡；下一条队列消息使用新名字。
 
 ## 6. “星夜低语”双主题视觉系统
 
@@ -222,11 +244,17 @@ CSS 设计令牌以以下 OKLCH 值作为实现基线；实现时可以为通过
 | `--text-muted` | `oklch(0.76 0.022 275)` | `oklch(0.44 0.030 275)` | 次要说明、占位文字 |
 | `--line` | `oklch(0.34 0.035 275)` | `oklch(0.84 0.025 275)` | 分隔与控件边界 |
 | `--primary` | `oklch(0.67 0.15 290)` | `oklch(0.52 0.17 290)` | 主操作、当前选择 |
+| `--on-primary` | `oklch(0.98 0.010 290)` | `oklch(0.98 0.010 290)` | 主按钮文字/图标 |
 | `--presence` | `oklch(0.74 0.11 180)` | `oklch(0.47 0.10 180)` | 在线、陪伴、成功 |
 | `--danger` | `oklch(0.68 0.18 25)` | `oklch(0.52 0.19 25)` | 错误、破坏性操作 |
+| `--danger-surface` | `oklch(0.26 0.060 25)` | `oklch(0.94 0.035 25)` | 错误提示背景 |
+| `--warning` | `oklch(0.82 0.12 80)` | `oklch(0.44 0.12 75)` | 警告文字/图标 |
+| `--warning-surface` | `oklch(0.26 0.050 80)` | `oklch(0.94 0.040 85)` | 警告提示背景 |
+| `--focus-ring` | `oklch(0.82 0.13 190)` | `oklch(0.45 0.13 190)` | 键盘焦点 |
 
 - 禁止渐变文字；渐变只允许作为低对比度的大背景光域，不能降低文本对比度；
 - 正文、输入值和占位文字对比度至少 4.5:1；大字至少 3:1，并由自动测试计算，不凭肉眼判断；
+- 对比度测试至少覆盖 `text/bg`、`text/surface-1`、`text-muted/surface-1`、`on-primary/primary`、`danger/danger-surface`、`warning/warning-surface`；focus ring 与其相邻背景至少 3:1，disabled 状态不能只靠低透明度传达含义；
 - 主题状态为 `system | light | dark`。没有手动覆盖时实时监听 `prefers-color-scheme`；用户选择写入非敏感 `localStorage`，非法值回退 `system`；
 - `index.html` 中的最小同步启动脚本在 React/CSS 首次绘制前设置 `data-theme`，避免主题闪烁；脚本只读取允许枚举，不读取用户内容；
 - 使用单一系统无衬线字体栈，固定 rem 字阶：12/14/16/18/22/28px；正文行高 1.55，标题字距不低于 `-0.04em`；
@@ -289,6 +317,8 @@ CSS 设计令牌以以下 OKLCH 值作为实现基线；实现时可以为通过
 - 名字 NFKC、trim、code point 长度、`Cc`/`Cf` 和空白校验；前后端共享 ASCII、中文、普通 emoji、组合字符、ZWJ、全角字符和不可见字符测试向量；
 - 改名接口认证和跨账户隔离；
 - `UserResponse` 与 onboarding_complete；
+- 协调接口的 owner-only 404、fingerprint 冲突、not_found、in_progress、超时 CAS failed、failed 和 succeeded 完整结果重建；
+- `reply_provider_failed`、`persistence_failed` 已成功落库时，协调接口必须返回 `failed`，不能继续表现为 unknown；
 - 通用 Persona 不含“云翎”固定身份；
 - 自定义名字只进入独立 user-role JSON 数据消息；断言 system 模板无原始名字、消息顺序固定、JSON 可解析，指令式短名称仍不能改变消息角色或系统规则。
 
@@ -299,7 +329,7 @@ CSS 设计令牌以以下 OKLCH 值作为实现基线；实现时可以为通过
 - 发送后用户气泡立即出现，输入框清空且仍可编辑；
 - 连续消息 FIFO、一次只发一个请求；
 - 成功替换乐观项并继续下一条；
-- `sending` 刷新后恢复为 unknown；网络、abort、解析失败、408/429/502/503/504 均使用原 ID reconciliation，不能放弃并越过队首；只有服务端稳定终态进入 failed 后才能使用新 ID；
+- `sending` 刷新后恢复为 unknown；网络、abort、解析失败、408/429/502/503/504 均调用协调接口，不能放弃并越过队首；只有协调结果进入 failed 后才能使用新 ID；
 - “服务端成功、客户端删除前刷新”使用同一 ID 恢复结果且不重复展示；
 - 20 条上限、持久化失败不发请求、损坏数据、账户清理和 generation guard；
 - 角色命名引导、改名失败保留输入；
@@ -313,8 +343,9 @@ CSS 设计令牌以以下 OKLCH 值作为实现基线；实现时可以为通过
 
 除 mocked API 的前端测试外，增加真实 FastAPI + 临时 SQLite 集成场景：
 
-- 服务端已提交两条消息但客户端丢弃首次成功响应，再以同一 ID 重放；断言 generator 仅调用一次、数据库仍只有一组 user/assistant 消息；
-- 预置 `in_progress` 请求，验证同 ID 在超时前返回 `request_in_progress`，超过服务端阈值后由 CAS 转为 `request_abandoned`，没有消息，之后才能使用新 ID；
+- 服务端已提交两条消息但客户端丢弃首次成功响应，协调接口返回 succeeded 和完整原结果；断言 generator 仅调用一次、数据库仍只有一组 user/assistant 消息；
+- 预置 `in_progress` 请求，验证协调接口在超时前返回 in_progress，超过服务端阈值后由 CAS 转为 failed/request_abandoned，没有消息，之后才能使用新 ID；
+- 分别制造 provider failure 与 persistence failure，确认失败状态写入后协调接口返回 failed；再制造失败状态写入中断，确认协调接口不谎报 terminal，而是保留 in_progress 直至服务端超时 CAS；
 - 对每个允许被前端视为终态的稳定业务 detail，断言 ChatRequest 不存在或已经是 `failed`，不能只断言 HTTP 文案；
 - 会话 404 重建后正文顺序保持、旧 ID 不再发送；
 - 回访失效时原请求得到可证明的终态，移除关联后的新请求只完成一次；
