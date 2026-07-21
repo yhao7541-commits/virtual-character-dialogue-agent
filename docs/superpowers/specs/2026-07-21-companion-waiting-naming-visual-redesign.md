@@ -159,8 +159,8 @@ FIFO 与单请求保证限定为同一标签页内的同一账户/会话。调�
 | `sending` | 200 成功 | 删除 | 合并正式消息和提案，然后调度下一条 |
 | `sending` | 传输/可信度不明错误 | `unknown` | 保留 ID，暂停队列 |
 | `sending` | reload/unmount | 恢复为 `unknown` | 新实例只能用原 ID reconciliation |
-| `unknown` | reconcile 返回 200 | 删除 | 使用重放结果，不重新生成，继续队列 |
-| `unknown` | `request_in_progress` | `unknown` | 按退避策略继续或允许手动“重新确认” |
+| `unknown` | 协调结果 `status: succeeded` | 删除 | 使用已提交结果，不重新生成，继续队列 |
+| `unknown` | 协调结果 `status: in_progress` | `unknown` | 按退避策略继续或允许手动“重新确认” |
 | `unknown` | 服务端可证明终态失败 | `failed` | 允许使用新 ID 重试或放弃，然后继续 |
 | `failed` | retry | 新 `queued` | 删除旧项，以新 ID 加入队首位置 |
 | `failed` | abandon | 删除 | 仅此状态允许放弃已尝试的队首 |
