@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,12 +24,19 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   retryFailed: vi.fn(),
   abandon: vi.fn(),
-  acknowledgeRecovery: vi.fn(),
+  recoverDrafts: vi.fn(),
   reconcileNow: vi.fn(),
   useCompanionOutbox: vi.fn(),
   callbacks: {} as {
     companionName?: string;
+    conversationId?: string;
     onResult?: (result: CompanionChatResponse) => void;
+    onError?: (error: { code: string; action: string }) => void;
+    onScopeMigrated?: (scope: {
+      accountId: string;
+      previousConversationId: string;
+      conversationId: string;
+    }) => void;
   },
   snapshot: {
     turns: [] as OutboxTurn[],
@@ -141,7 +148,7 @@ describe("ProductHomePage companion experience", () => {
         enqueue: mocks.enqueue,
         retryFailed: mocks.retryFailed,
         abandon: mocks.abandon,
-        acknowledgeRecovery: mocks.acknowledgeRecovery,
+        recoverDrafts: mocks.recoverDrafts,
         reconcileNow: mocks.reconcileNow
       };
     });
@@ -202,7 +209,9 @@ describe("ProductHomePage companion experience", () => {
     await browser.click(screen.getByRole("button", { name: "发送" }));
 
     expect(composer).toHaveValue("请保留这段话");
-    expect(screen.getByText("发送队列已满，请处理已有消息后再试。")).toBeInTheDocument();
+    expect(
+      screen.getByText("发送队列已满（最多 20 条），请等待已有消息送达或处理失败消息后再试。")
+    ).toBeInTheDocument();
   });
 
   it("retains the draft when durable storage fails", async () => {
@@ -272,14 +281,13 @@ describe("ProductHomePage companion experience", () => {
       createdAt: "2026-07-22T00:00:00.000Z",
       reason: "request_id_conflict"
     }];
-    mocks.acknowledgeRecovery.mockReturnValue(mocks.snapshot.recoveryDrafts[0]);
     const browser = userEvent.setup();
     await renderPage();
 
     expect(screen.getByText("必须保留的正文")).toBeInTheDocument();
     await browser.click(screen.getByRole("button", { name: "确认并重新排队" }));
-    expect(mocks.acknowledgeRecovery).toHaveBeenCalledWith(0);
-    expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({ message: "必须保留的正文" }));
+    expect(mocks.recoverDrafts).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueue).not.toHaveBeenCalled();
   });
 
   it("keeps every recovery draft durable until all have been confirmed", async () => {
@@ -287,22 +295,73 @@ describe("ProductHomePage companion experience", () => {
       { message: "第一段恢复正文", createdAt: "2026-07-22T00:00:00.000Z", reason: "request_id_conflict" },
       { message: "第二段恢复正文", createdAt: "2026-07-22T00:00:01.000Z", reason: "request_id_conflict" }
     ];
-    mocks.acknowledgeRecovery
-      .mockReturnValueOnce(mocks.snapshot.recoveryDrafts[1])
-      .mockReturnValueOnce(mocks.snapshot.recoveryDrafts[0]);
     const browser = userEvent.setup();
     await renderPage();
 
     await browser.click(screen.getAllByRole("button", { name: "确认保留这段正文" })[0]);
-    expect(mocks.acknowledgeRecovery).not.toHaveBeenCalled();
+    expect(mocks.recoverDrafts).not.toHaveBeenCalled();
     expect(screen.getByText("第一段恢复正文")).toBeInTheDocument();
     expect(screen.getByText("第二段恢复正文")).toBeInTheDocument();
 
     await browser.click(screen.getByRole("button", { name: "确认保留这段正文" }));
-    expect(mocks.acknowledgeRecovery).toHaveBeenNthCalledWith(1, 1);
-    expect(mocks.acknowledgeRecovery).toHaveBeenNthCalledWith(2, 0);
-    expect(mocks.enqueue).toHaveBeenNthCalledWith(1, expect.objectContaining({ message: "第一段恢复正文" }));
-    expect(mocks.enqueue).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: "第二段恢复正文" }));
+    expect(mocks.recoverDrafts).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("does not carry recovery confirmations into a migrated conversation scope", async () => {
+    mocks.snapshot.recoveryDrafts = [
+      { message: "旧范围第一段", createdAt: "2026-07-22T00:00:00.000Z", reason: "request_id_conflict" },
+      { message: "旧范围第二段", createdAt: "2026-07-22T00:00:01.000Z", reason: "request_id_conflict" }
+    ];
+    const browser = userEvent.setup();
+    const view = await renderPage();
+    await browser.click(screen.getAllByRole("button", { name: "确认保留这段正文" })[0]);
+    expect(mocks.recoverDrafts).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "已确认，等待其余正文" })).toBeDisabled();
+
+    mocks.snapshot.recoveryDrafts = [
+      { message: "新范围第一段", createdAt: "2026-07-22T00:01:00.000Z", reason: "request_id_conflict" },
+      { message: "新范围第二段", createdAt: "2026-07-22T00:01:01.000Z", reason: "request_id_conflict" }
+    ];
+    view.rerender(<ProductHomePage user={user} />);
+    expect(
+      screen.getByText("新范围第一段").closest("article")?.querySelector("button")
+    ).toBeEnabled();
+    act(() =>
+      mocks.callbacks.onScopeMigrated?.({
+        accountId: user.id,
+        previousConversationId: conversation.id,
+        conversationId: "conversation-2"
+      })
+    );
+    await waitFor(() => expect(mocks.callbacks.conversationId).toBe("conversation-2"));
+
+    const newButtons = screen.getAllByRole("button", { name: "确认保留这段正文" });
+    expect(newButtons[0]).toBeEnabled();
+    await browser.click(newButtons[1]);
+    expect(mocks.recoverDrafts).not.toHaveBeenCalled();
+    await browser.click(newButtons[0]);
+    expect(mocks.recoverDrafts).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps recovery text visible when the atomic requeue cannot persist", async () => {
+    mocks.snapshot.recoveryDrafts = [{
+      message: "持久化失败也要保留",
+      createdAt: "2026-07-22T00:00:00.000Z",
+      reason: "request_id_conflict"
+    }];
+    mocks.recoverDrafts.mockImplementationOnce(() => {
+      throw new Error("Could not persist companion outbox");
+    });
+    const browser = userEvent.setup();
+    await renderPage();
+
+    await browser.click(screen.getByRole("button", { name: "确认并重新排队" }));
+
+    expect(screen.getByText("持久化失败也要保留")).toBeInTheDocument();
+    expect(
+      screen.getByText("恢复正文未能安全重新排队，原文仍已保留，请重试。")
+    ).toBeInTheDocument();
   });
 
   it("replaces an optimistic turn with official messages without duplicates", async () => {
@@ -324,6 +383,115 @@ describe("ProductHomePage companion experience", () => {
 
     await waitFor(() => expect(screen.getAllByText("同一条正文")).toHaveLength(1));
     expect(screen.getByText("我听见了")).toBeInTheDocument();
+  });
+
+  it("prunes official request ids after the durable turn leaves the queue", async () => {
+    const requestId = "55555555-5555-4555-8555-555555555555";
+    mocks.snapshot.turns = [turn({ requestId, message: "旧乐观正文", status: "sending" })];
+    const view = await renderPage();
+    const result: CompanionChatResponse = {
+      request_id: requestId,
+      conversation_id: conversation.id,
+      support_mode: "comfort",
+      support_mode_source: "request_override",
+      user_message: message("official-prune-user", "user", "旧乐观正文"),
+      assistant_message: message("official-prune-assistant", "assistant", "已经送达"),
+      memory_proposals: []
+    };
+
+    act(() => mocks.callbacks.onResult?.(result));
+    mocks.snapshot.turns = [];
+    view.rerender(<ProductHomePage user={user} />);
+    await waitFor(() => expect(screen.getByText("已经送达")).toBeInTheDocument());
+
+    mocks.snapshot.turns = [turn({ requestId, message: "同 ID 新队列正文", status: "queued" })];
+    view.rerender(<ProductHomePage user={user} />);
+
+    expect(await screen.findByText("同 ID 新队列正文")).toBeInTheDocument();
+  });
+
+  it("clears a copied outbox error when the outbox converges", async () => {
+    mocks.snapshot.turns = [turn({ status: "failed" })];
+    mocks.snapshot.error = { code: "request_abandoned", action: "retry" };
+    const view = await renderPage();
+
+    act(() => mocks.callbacks.onError?.(mocks.snapshot.error!));
+    expect(screen.getAllByText("服务已确认这条请求没有完成。")).toHaveLength(2);
+
+    mocks.snapshot.error = null;
+    view.rerender(<ProductHomePage user={user} />);
+
+    await waitFor(() =>
+      expect(screen.queryByText("服务已确认这条请求没有完成。")).not.toBeInTheDocument()
+    );
+  });
+
+  it("removes a stale follow-up card and association on confirm_without_follow_up", async () => {
+    const dueMemory: Memory = {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      companion_id: "character_001",
+      kind: "event",
+      content: "记得你今天要做汇报",
+      follow_up_at: "2026-07-22T00:00:00.000Z",
+      follow_up_status: "shown",
+      follow_up_shown_at: "2026-07-22T00:00:00.000Z",
+      follow_up_resolved_at: null,
+      created_at: "2026-07-21T00:00:00.000Z",
+      updated_at: "2026-07-22T00:00:00.000Z"
+    };
+    mocks.listDueFollowUps.mockResolvedValue({ items: [dueMemory], next_cursor: null });
+    mocks.showFollowUp.mockResolvedValue(dueMemory);
+    const browser = userEvent.setup();
+    const view = await renderPage();
+    await browser.click(screen.getByRole("button", { name: "继续聊" }));
+    expect(screen.getByText("正在继续上次回访的话题")).toBeInTheDocument();
+
+    act(() =>
+      mocks.callbacks.onError?.({
+        code: "follow_up_not_found",
+        action: "confirm_without_follow_up"
+      })
+    );
+    view.rerender(<ProductHomePage user={user} />);
+
+    expect(screen.queryByText("记得你今天要做汇报")).not.toBeInTheDocument();
+    expect(screen.queryByText("正在继续上次回访的话题")).not.toBeInTheDocument();
+  });
+
+  it("renders memory proposal reasons as bounded Chinese product copy", async () => {
+    mocks.listMemoryProposals.mockResolvedValue({
+      items: [
+        {
+          id: "proposal-known",
+          companion_id: "character_001",
+          kind: "event",
+          content: "用户明天汇报",
+          reason_code: "future_event",
+          follow_up_at: null,
+          status: "pending",
+          created_at: "2026-07-22T00:00:00.000Z",
+          resolved_at: null
+        },
+        {
+          id: "proposal-unknown",
+          companion_id: "character_001",
+          kind: "preference",
+          content: "用户喜欢安静",
+          reason_code: "future_backend_reason",
+          follow_up_at: null,
+          status: "pending",
+          created_at: "2026-07-22T00:00:01.000Z",
+          resolved_at: null
+        }
+      ],
+      next_cursor: null
+    });
+
+    await renderPage();
+
+    expect(screen.getByText("为什么建议记住：你提到了一件未来要发生的事")).toBeInTheDocument();
+    expect(screen.getByText("为什么建议记住：这可能帮助之后的陪伴更连贯")).toBeInTheDocument();
+    expect(screen.queryByText(/future_event|future_backend_reason/)).not.toBeInTheDocument();
   });
 
   it("updates the title inline, retains failed input, and keeps the sending name snapshot", async () => {

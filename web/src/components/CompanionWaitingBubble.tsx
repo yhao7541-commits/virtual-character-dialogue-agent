@@ -24,7 +24,7 @@ export function CompanionWaitingBubble({
   return (
     <article className="companion-waiting-bubble">
       <span className="visually-hidden" role="status">
-        AI正在回应
+        AI 正在回应
       </span>
       <span aria-hidden="true" className="companion-waiting-bubble__copy">
         {messages[messageIndex]}

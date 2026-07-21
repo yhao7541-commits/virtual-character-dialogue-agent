@@ -8,6 +8,7 @@ import {
   getOutboxSnapshot,
   loadProductChatOutbox,
   migrateRecoveryDraftsToScope,
+  requeueRecoveryDrafts,
   retryFailedOutboxTurn,
   recoverUnsafeOutbox,
   subscribeProductChatOutbox,
@@ -450,5 +451,74 @@ describe("productChatOutbox", () => {
     expect(getOutboxSnapshot(accountId, conversationId).recoveryDrafts).toMatchObject([
       { message: "second" }
     ]);
+  });
+
+  it("atomically requeues every confirmed recovery draft in its original order", () => {
+    enqueue({ message: "first" });
+    enqueue({
+      requestId: "22222222-2222-4222-8222-222222222222",
+      message: "second"
+    });
+    recoverUnsafeOutbox(accountId, conversationId, "request_id_conflict");
+
+    const recovered = requeueRecoveryDrafts(accountId, conversationId, [
+      "33333333-3333-4333-8333-333333333333",
+      "44444444-4444-4444-8444-444444444444"
+    ]);
+
+    expect(recovered).toMatchObject([
+      { message: "first", status: "queued" },
+      { message: "second", status: "queued" }
+    ]);
+    expect(getOutboxSnapshot(accountId, conversationId)).toMatchObject({
+      turns: [{ message: "first" }, { message: "second" }],
+      recoveryDrafts: []
+    });
+  });
+
+  it("retains every recovery draft when acknowledgement persistence fails", () => {
+    enqueue({ message: "keep acknowledged text" });
+    recoverUnsafeOutbox(accountId, conversationId, "request_id_conflict");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+
+    expect(() =>
+      acknowledgeRecoveryDraft(accountId, conversationId, 0)
+    ).toThrow(/persist/i);
+    expect(getOutboxSnapshot(accountId, conversationId).recoveryDrafts).toMatchObject([
+      { message: "keep acknowledged text" }
+    ]);
+  });
+
+  it("retains every recovery draft when atomic requeue persistence fails", () => {
+    enqueue({ message: "keep requeue text" });
+    recoverUnsafeOutbox(accountId, conversationId, "request_id_conflict");
+    const scopeKey = `companion.outbox.${encodeURIComponent(accountId)}/${encodeURIComponent(conversationId)}`;
+    const durableBefore = sessionStorage.getItem(scopeKey);
+    const originalSetItem = Storage.prototype.setItem;
+    let failedIndexWrite = false;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string
+    ) {
+      if (key === "companion.outbox.scopes" && !failedIndexWrite) {
+        failedIndexWrite = true;
+        throw new DOMException("quota", "QuotaExceededError");
+      }
+      return originalSetItem.call(this, key, value);
+    });
+
+    expect(() =>
+      requeueRecoveryDrafts(accountId, conversationId, [
+        "33333333-3333-4333-8333-333333333333"
+      ])
+    ).toThrow(/persist/i);
+    expect(getOutboxSnapshot(accountId, conversationId)).toMatchObject({
+      turns: [],
+      recoveryDrafts: [{ message: "keep requeue text" }]
+    });
+    expect(sessionStorage.getItem(scopeKey)).toBe(durableBefore);
   });
 });

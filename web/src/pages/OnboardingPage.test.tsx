@@ -88,4 +88,20 @@ describe("OnboardingPage companion name", () => {
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText("角色名字不能超过 20 个字符")).toBeInTheDocument();
   });
+
+  it("clears stale name validation as soon as the input changes", async () => {
+    const user = userEvent.setup();
+    render(<OnboardingPage />);
+    const input = screen.getByLabelText("给你的陪伴者起个名字");
+
+    await user.click(screen.getByRole("radio", { name: /安静倾听/ }));
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("button", { name: "保存并进入" }));
+    expect(screen.getByText("请输入角色名字")).toBeInTheDocument();
+
+    await user.type(input, "晚");
+
+    expect(screen.queryByText("请输入角色名字")).not.toBeInTheDocument();
+    expect(input).not.toHaveAttribute("aria-invalid");
+  });
 });

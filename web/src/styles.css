@@ -5,6 +5,7 @@
   --surface-2: oklch(0.94 0.018 275);
   --text: oklch(0.25 0.035 275);
   --text-muted: oklch(0.44 0.030 275);
+  --placeholder: oklch(0.44 0.030 275);
   --line: oklch(0.84 0.025 275);
   --control-border: oklch(0.66 0.025 275);
   --primary: oklch(0.52 0.17 290);
@@ -41,6 +42,7 @@
   --surface-2: oklch(0.24 0.036 275);
   --text: oklch(0.94 0.012 275);
   --text-muted: oklch(0.76 0.022 275);
+  --placeholder: oklch(0.76 0.022 275);
   --line: oklch(0.34 0.035 275);
   --control-border: oklch(0.50 0.035 275);
   /* L=0.565 is the smallest 0.001-step reduction that clears 4.5:1 after 8-bit sRGB quantization. */
@@ -2729,6 +2731,12 @@ body:has([data-product-shell]) {
   border-radius: var(--radius-sm);
 }
 
+[data-product-shell] input::placeholder,
+[data-product-shell] textarea::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+
 [data-product-shell] input:hover,
 [data-product-shell] textarea:hover,
 [data-product-shell] select:hover {
@@ -2951,6 +2959,17 @@ body:has([data-product-shell]) {
   color: var(--text);
 }
 
+.account-form-panel .product-checkbox,
+.product-onboarding-page .product-checkbox {
+  color: var(--text);
+}
+
+.account-form-panel .product-checkbox input,
+.product-onboarding-page .product-checkbox input,
+.product-onboarding-page .preference-card input {
+  accent-color: var(--primary);
+}
+
 .account-form-panel .product-form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]) {
   color: var(--text);
   background: var(--surface-1);
@@ -3013,6 +3032,36 @@ body:has([data-product-shell]) {
 .product-onboarding-page .product-onboarding-card h1,
 .product-onboarding-page .product-onboarding-card h2 {
   color: var(--text);
+}
+
+.product-onboarding-page .product-form > label:not(.product-checkbox),
+.product-onboarding-page .preference-card strong,
+.product-onboarding-page .ai-disclosure strong {
+  color: var(--text);
+}
+
+.product-onboarding-page .product-form input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]) {
+  color: var(--text);
+  background: var(--surface-1);
+  border-color: var(--control-border);
+}
+
+.product-onboarding-page .product-primary-button {
+  color: var(--on-primary);
+  background: var(--primary);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.product-onboarding-page .disclosure-checkbox {
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+
+[data-product-shell] .product-error {
+  color: var(--danger);
+  background: var(--danger-surface);
+  border-color: var(--danger);
 }
 
 .onboarding-step {
@@ -3300,6 +3349,42 @@ body:has([data-product-shell]) {
   box-shadow: none;
 }
 
+.companion-experience .card-label,
+.companion-experience .proposal-content,
+.companion-experience .proposal-edit-fields label,
+.companion-experience .conversation-empty h2 {
+  color: var(--text);
+}
+
+.companion-experience .proposal-reason,
+.companion-experience .proposal-follow-up,
+.companion-experience .conversation-empty {
+  color: var(--text-muted);
+}
+
+.companion-experience .proposal-edit-fields input {
+  color: var(--text);
+  background: var(--surface-1);
+  border-color: var(--control-border);
+}
+
+.companion-experience .product-notice {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.companion-experience .follow-up-sync-error {
+  color: var(--danger);
+  background: var(--danger-surface);
+  border-color: var(--danger);
+}
+
+.companion-experience .follow-up-sync-error button {
+  color: var(--text);
+  background: var(--surface-1);
+  border-color: var(--control-border);
+}
+
 .companion-experience .conversation-panel {
   display: grid;
   flex: 1 1 auto;
@@ -3485,10 +3570,17 @@ body:has([data-product-shell]) {
   .account-form-panel {
     padding: 2rem 1.25rem max(2rem, env(safe-area-inset-bottom));
   }
+}
 
+@media (max-width: 720px) {
   .product-shell__main:has(.companion-experience) {
     height: calc(100dvh - 3.5rem - env(safe-area-inset-top));
     padding: 0;
+  }
+
+  .companion-experience,
+  .companion-experience .conversation-panel {
+    min-height: 0;
   }
 
   .companion-experience .companion-header {

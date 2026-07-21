@@ -195,7 +195,7 @@ def test_product_chat_delegates_request_identity_and_outcomes_to_outbox() -> Non
         "outbox.enqueue",
         "outbox.retryFailed",
         "outbox.abandon",
-        "outbox.acknowledgeRecovery",
+        "outbox.recoverDrafts",
         "outbox.reconcileNow",
     ):
         assert operation in product_home

@@ -106,7 +106,10 @@ export default function OnboardingPage() {
                 aria-invalid={nameError ? "true" : undefined}
                 autoComplete="off"
                 name="companion_name"
-                onChange={(event) => setCompanionName(event.target.value)}
+                onChange={(event) => {
+                  setCompanionName(event.target.value);
+                  setError(null);
+                }}
                 placeholder="例如：晚星"
                 type="text"
                 value={companionName}

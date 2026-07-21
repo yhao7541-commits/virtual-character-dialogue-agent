@@ -55,6 +55,7 @@ export function useCompanionOutbox(options: UseCompanionOutboxOptions) {
     retryFailed: controller.retryFailed.bind(controller),
     abandon: controller.abandon.bind(controller),
     acknowledgeRecovery: controller.acknowledgeRecovery.bind(controller),
+    recoverDrafts: controller.recoverDrafts.bind(controller),
     reconcileNow: controller.reconcileNow.bind(controller)
   };
 }

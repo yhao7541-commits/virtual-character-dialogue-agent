@@ -74,6 +74,7 @@ describe.each(["light", "dark"] as const)("%s theme contrast", (theme) => {
     ["--text", "--bg"],
     ["--text", "--surface-1"],
     ["--text-muted", "--surface-1"],
+    ["--placeholder", "--surface-1"],
     ["--on-primary", "--primary"],
     ["--danger", "--danger-surface"],
     ["--warning", "--warning-surface"],

@@ -8,6 +8,13 @@ import {
 import { ApiError } from "../api/client";
 import type { MemoryProposal } from "../types";
 
+const REASON_LABELS: Record<string, string> = {
+  future_event: "你提到了一件未来要发生的事",
+  explicit_follow_up: "你希望之后再聊聊这件事",
+  stated_preference: "这是你明确表达的偏好",
+  emotion_context: "这能帮助我更连贯地理解你的感受"
+};
+
 type MemoryProposalListProps = {
   proposals: MemoryProposal[];
   accountId: string;
@@ -67,7 +74,9 @@ function MemoryProposalCard({
   return (
     <article className="memory-proposal-card">
       <p className="card-label">{companionName}想先问问你</p>
-      <p className="proposal-reason">为什么建议记住：{proposal.reason_code}</p>
+      <p className="proposal-reason">
+        为什么建议记住：{REASON_LABELS[proposal.reason_code] ?? "这可能帮助之后的陪伴更连贯"}
+      </p>
       {editing ? (
         <div className="proposal-edit-fields">
           <label>

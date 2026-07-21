@@ -8,6 +8,7 @@ import {
   enqueueOutboxTurn,
   getOutboxSnapshot,
   loadProductChatOutbox,
+  recoverUnsafeOutbox,
   updateOutboxHead
 } from "../stores/productChatOutbox";
 import { clearAuth, setAuth } from "../stores/authStore";
@@ -611,6 +612,7 @@ describe("useCompanionOutbox", () => {
     await act(async () => hook.result.current.reconcileNow());
     expect(hook.result.current.turns[0].status).toBe("failed");
     act(() => hook.result.current.retryFailed(first.requestId));
+    expect(hook.result.current.error).toBeNull();
     await act(async () => Promise.resolve());
     expect(hook.result.current.turns[0].status).toBe("unknown");
 
@@ -647,6 +649,7 @@ describe("useCompanionOutbox", () => {
     await act(async () => hook.result.current.reconcileNow());
     expect(hook.result.current.turns[0].status).toBe("failed");
     act(() => hook.result.current.abandon(first.requestId));
+    expect(hook.result.current.error).toBeNull();
     await act(async () => Promise.resolve());
     expect(hook.result.current.turns[0]).toMatchObject({
       message: "next head",
@@ -689,6 +692,31 @@ describe("useCompanionOutbox", () => {
       message: "safe text",
       reason: "request_id_conflict"
     });
+  });
+
+  it("atomically requeues confirmed conflict drafts through the hook", async () => {
+    const pending = deferred<CompanionChatResponse>();
+    enqueueOutboxTurn(accountId, conversationId, {
+      requestId: "11111111-1111-4111-8111-111111111111",
+      message: "first recovered body",
+      createdAt: "2026-07-21T00:00:00.000Z"
+    });
+    enqueueOutboxTurn(accountId, conversationId, {
+      requestId: "22222222-2222-4222-8222-222222222222",
+      message: "second recovered body",
+      createdAt: "2026-07-21T00:00:01.000Z"
+    });
+    recoverUnsafeOutbox(accountId, conversationId, "request_id_conflict");
+    const hook = renderOutbox({ sendChat: vi.fn().mockReturnValue(pending.promise) });
+
+    act(() => hook.result.current.recoverDrafts());
+
+    expect(hook.result.current.recoveryDrafts).toEqual([]);
+    expect(hook.result.current.turns.map((turn) => turn.message)).toEqual([
+      "first recovered body",
+      "second recovered body"
+    ]);
+    expect(new Set(hook.result.current.turns.map((turn) => turn.requestId)).size).toBe(2);
   });
 
   it("recreates a missing conversation and migrates ordered drafts to new ids in a new scope", async () => {

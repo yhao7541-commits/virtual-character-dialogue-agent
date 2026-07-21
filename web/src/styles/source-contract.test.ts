@@ -58,6 +58,7 @@ describe("Starry Night design token contract", () => {
       "--surface-2": "oklch(0.94 0.018 275)",
       "--text": "oklch(0.25 0.035 275)",
       "--text-muted": "oklch(0.44 0.030 275)",
+      "--placeholder": "oklch(0.44 0.030 275)",
       "--line": "oklch(0.84 0.025 275)",
       "--primary": "oklch(0.52 0.17 290)",
       "--on-primary": "oklch(0.98 0.010 290)",
@@ -74,6 +75,7 @@ describe("Starry Night design token contract", () => {
       "--surface-2": "oklch(0.24 0.036 275)",
       "--text": "oklch(0.94 0.012 275)",
       "--text-muted": "oklch(0.76 0.022 275)",
+      "--placeholder": "oklch(0.76 0.022 275)",
       "--line": "oklch(0.34 0.035 275)",
       // L=0.565 is the smallest baseline reduction that clears 4.5:1 after 8-bit sRGB quantization.
       "--primary": "oklch(0.565 0.15 290)",
@@ -112,6 +114,58 @@ describe("Starry Night design token contract", () => {
     const fixture = `.target { color: red; } .later { border: 1px solid var(--control-border); }`;
 
     expect(extractRule(fixture, [".target"])).not.toMatch(/--control-border/);
+  });
+
+  it("uses an opaque semantic placeholder color for product inputs", () => {
+    expect(
+      extractRule(css, [
+        "[data-product-shell] input::placeholder",
+        "[data-product-shell] textarea::placeholder",
+      ]),
+    ).toMatch(/color:\s*var\(--placeholder\);[\s\S]*opacity:\s*1;/);
+  });
+
+  it("overrides legacy onboarding, account and memory copy with semantic colors", () => {
+    const refresh = css.slice(css.indexOf("/* Task 7 companion experience */"));
+
+    expect(
+      extractRule(refresh, [
+        ".product-onboarding-page .product-form > label:not(.product-checkbox)",
+        ".product-onboarding-page .preference-card strong",
+        ".product-onboarding-page .ai-disclosure strong",
+      ]),
+    ).toMatch(/color:\s*var\(--text\);/);
+    expect(
+      extractRule(refresh, [
+        ".account-form-panel .product-checkbox",
+        ".product-onboarding-page .product-checkbox",
+      ]),
+    ).toMatch(/color:\s*var\(--text\);/);
+    expect(
+      extractRule(refresh, [
+        ".companion-experience .proposal-reason",
+        ".companion-experience .proposal-follow-up",
+        ".companion-experience .conversation-empty",
+      ]),
+    ).toMatch(/color:\s*var\(--text-muted\);/);
+    expect(
+      extractRule(refresh, [".companion-experience .proposal-edit-fields input"]),
+    ).toMatch(
+      /color:\s*var\(--text\);[\s\S]*background:\s*var\(--surface-1\);[\s\S]*border-color:\s*var\(--control-border\);/,
+    );
+  });
+
+  it("keeps companion mobile height rules at 720px and below", () => {
+    const refresh = css.slice(css.indexOf("/* Task 7 companion experience */"));
+    const at760 = refresh.slice(
+      refresh.lastIndexOf("@media (max-width: 760px)"),
+      refresh.lastIndexOf("@media (max-width: 720px)"),
+    );
+    const at720 = refresh.slice(refresh.lastIndexOf("@media (max-width: 720px)"));
+
+    expect(at760).toContain(".account-page");
+    expect(at760).not.toContain(".companion-experience");
+    expect(at720).toContain(".product-shell__main:has(.companion-experience)");
   });
 });
 

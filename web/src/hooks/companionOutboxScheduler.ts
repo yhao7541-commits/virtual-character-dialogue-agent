@@ -14,6 +14,7 @@ import {
   migrateRecoveryDraftsToScope,
   recoverUnsafeOutbox,
   registerProductChatOutboxDisposal,
+  requeueRecoveryDrafts,
   removeOutboxHead,
   retryFailedOutboxTurn,
   subscribeProductChatOutbox,
@@ -335,6 +336,19 @@ export class CompanionOutboxController {
     );
     this.kick();
     return draft;
+  }
+
+  recoverDrafts(): readonly OutboxTurn[] {
+    const current = getOutboxSnapshot(this.accountId, this.conversationId);
+    const recovered = requeueRecoveryDrafts(
+      this.accountId,
+      this.conversationId,
+      current.recoveryDrafts.map(() => crypto.randomUUID())
+    );
+    this.resetBackoff();
+    this.setError(null);
+    this.kick();
+    return recovered;
   }
 
   async reconcileNow(): Promise<void> {

@@ -25,7 +25,7 @@ import { ProductNavigation } from "../components/ProductNavigation";
 import { ProductShell } from "../components/ProductShell";
 import { useCompanionOutbox } from "../hooks/useCompanionOutbox";
 import type { CompanionOutboxError } from "../hooks/companionOutboxScheduler";
-import type { OutboxTurn, RecoveryDraft } from "../stores/productChatOutbox";
+import type { OutboxTurn } from "../stores/productChatOutbox";
 import { clearAuth, setAuthUser } from "../stores/authStore";
 import {
   clearFollowUpShowCandidate,
@@ -386,6 +386,10 @@ export default function ProductHomePage({ user }: ProductHomePageProps) {
           nextCursor={nextCursor}
           notice={notice}
           onResult={applyResult}
+          onFollowUpInvalid={() => {
+            setFollowUp(null);
+            setFollowUpMemoryId(null);
+          }}
           onScopeMigrated={(conversationId) => void adoptConversationScope(conversationId)}
           proposals={proposals}
           setError={setError}
@@ -420,6 +424,7 @@ type ConversationExperienceProps = {
   isCurrent: (generation: number, accountId: string, conversationId?: string) => boolean;
   loadOlderMessages: () => void;
   onResult: (result: CompanionChatResponse, turn?: OutboxTurn) => void;
+  onFollowUpInvalid: () => void;
   onScopeMigrated: (conversationId: string) => void;
   setMessage: (value: string) => void;
   setSupportMode: (value: SupportPreference | undefined) => void;
@@ -431,7 +436,11 @@ type ConversationExperienceProps = {
 
 function ConversationExperience(props: ConversationExperienceProps) {
   const [officialRequestIds, setOfficialRequestIds] = useState<Set<string>>(() => new Set());
-  const [confirmedRecoveryIndexes, setConfirmedRecoveryIndexes] = useState<Set<number>>(() => new Set());
+  const [recoveryConfirmations, setRecoveryConfirmations] = useState<{
+    identity: string;
+    indexes: Set<number>;
+  }>(() => ({ identity: "", indexes: new Set() }));
+  const [outboxNoticeError, setOutboxNoticeError] = useState<string | null>(null);
   const turnsRef = useRef<readonly OutboxTurn[]>([]);
   const outbox = useCompanionOutbox({
     accountId: props.currentUser.id,
@@ -440,6 +449,7 @@ function ConversationExperience(props: ConversationExperienceProps) {
     onResult: (result) => {
       const turn = turnsRef.current.find((candidate) => candidate.requestId === result.request_id);
       setOfficialRequestIds((current) => new Set(current).add(result.request_id));
+      setOutboxNoticeError(null);
       props.onResult(result, turn);
     },
     onRebuildConversation: () => props.setNotice("正在重建对话，所有正文都已安全保留。"),
@@ -448,6 +458,23 @@ function ConversationExperience(props: ConversationExperienceProps) {
     onError: (outboxError) => handleOutboxError(outboxError, props.currentUser)
   });
   turnsRef.current = outbox.turns;
+  const recoveryDraftIdentity = outbox.recoveryDrafts
+    .map((draft) => [
+      draft.reason,
+      draft.createdAt,
+      draft.message,
+      draft.supportMode ?? "",
+      draft.followUpMemoryId ?? ""
+    ].join("\u0000"))
+    .join("\u0001");
+  const recoveryIdentity = [
+    props.currentUser.id,
+    props.conversation.id,
+    recoveryDraftIdentity
+  ].join("\u0002");
+  const confirmedRecoveryIndexes = recoveryConfirmations.identity === recoveryIdentity
+    ? recoveryConfirmations.indexes
+    : new Set<number>();
 
   useEffect(() => {
     if (!outbox.turns.length) return;
@@ -455,12 +482,27 @@ function ConversationExperience(props: ConversationExperienceProps) {
     if (container?.scrollTo) container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
   }, [outbox.turns.length, props.messagesRef]);
 
+  useEffect(() => {
+    const activeRequestIds = new Set(outbox.turns.map((turn) => turn.requestId));
+    setOfficialRequestIds((current) => {
+      const retained = [...current].filter((requestId) => activeRequestIds.has(requestId));
+      return retained.length === current.size ? current : new Set(retained);
+    });
+  }, [outbox.turns]);
+
+  useEffect(() => {
+    if (!outbox.error) setOutboxNoticeError(null);
+  }, [outbox.error]);
+
   function handleOutboxError(outboxError: CompanionOutboxError, user: AuthUser) {
     if (outboxError.action === "complete_onboarding") {
       setAuthUser({ ...user, onboarding_complete: false });
       return;
     }
-    props.setError(outboxErrorMessage(outboxError.code));
+    if (outboxError.action === "confirm_without_follow_up") {
+      props.onFollowUpInvalid();
+    }
+    setOutboxNoticeError(outboxErrorMessage(outboxError.code));
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -477,6 +519,7 @@ function ConversationExperience(props: ConversationExperienceProps) {
       props.setSupportMode(undefined);
       props.setFollowUpMemoryId(null);
       props.setError(null);
+      setOutboxNoticeError(null);
       props.setNotice(null);
       window.setTimeout(() => props.inputRef.current?.focus(), 0);
     } catch (caught) {
@@ -487,19 +530,22 @@ function ConversationExperience(props: ConversationExperienceProps) {
   function confirmRecovery(index: number) {
     const nextConfirmed = new Set(confirmedRecoveryIndexes).add(index);
     if (nextConfirmed.size < outbox.recoveryDrafts.length) {
-      setConfirmedRecoveryIndexes(nextConfirmed);
+      setRecoveryConfirmations({
+        identity: recoveryIdentity,
+        indexes: nextConfirmed
+      });
       return;
     }
     try {
-      const drafts = [...outbox.recoveryDrafts];
-      for (let draftIndex = drafts.length - 1; draftIndex >= 0; draftIndex -= 1) {
-        outbox.acknowledgeRecovery(draftIndex);
-      }
-      drafts.forEach((draft) => outbox.enqueue(recoveryInput(draft)));
-      setConfirmedRecoveryIndexes(new Set());
+      outbox.recoverDrafts();
+      setRecoveryConfirmations({
+        identity: recoveryIdentity,
+        indexes: new Set()
+      });
       props.setError(null);
+      setOutboxNoticeError(null);
     } catch (caught) {
-      props.setError(enqueueErrorMessage(caught));
+      props.setError(recoveryErrorMessage(caught));
     }
   }
 
@@ -572,6 +618,7 @@ function ConversationExperience(props: ConversationExperienceProps) {
 
       <div aria-live="polite" className="conversation-status">
         {props.error ? <p className="product-error">{props.error}</p> : null}
+        {outboxNoticeError ? <p className="product-error">{outboxNoticeError}</p> : null}
         {props.notice ? <p className="product-notice">{props.notice}</p> : null}
       </div>
 
@@ -667,15 +714,6 @@ function LoadingState({ text, error, onRetry }: { text: string; error?: string; 
   );
 }
 
-function recoveryInput(draft: RecoveryDraft) {
-  return {
-    message: draft.message,
-    ...(draft.supportMode ? { supportMode: draft.supportMode } : {}),
-    ...(draft.followUpMemoryId ? { followUpMemoryId: draft.followUpMemoryId } : {}),
-    createdAt: draft.createdAt
-  };
-}
-
 function mergeMessages(first: ProductMessage[], second: ProductMessage[]) {
   const seen = new Set<string>();
   return [...first, ...second].filter((item) => !seen.has(item.id) && Boolean(seen.add(item.id)));
@@ -689,9 +727,19 @@ function mergeProposals(current: MemoryProposal[], incoming: MemoryProposal[]) {
 
 function enqueueErrorMessage(caught: unknown) {
   const message = caught instanceof Error ? caught.message : "";
-  if (message.includes("cannot exceed")) return "发送队列已满，请处理已有消息后再试。";
+  if (message.includes("cannot exceed")) {
+    return "发送队列已满（最多 20 条），请等待已有消息送达或处理失败消息后再试。";
+  }
   if (message.includes("Recovery drafts")) return "请先确认需要恢复的正文。";
   return "消息未能安全保存，正文仍在输入框中，请重试。";
+}
+
+function recoveryErrorMessage(caught: unknown) {
+  const message = caught instanceof Error ? caught.message : "";
+  if (message.includes("unique request ids")) {
+    return "恢复队列暂时没有足够空间，原文仍已保留，请处理现有消息后重试。";
+  }
+  return "恢复正文未能安全重新排队，原文仍已保留，请重试。";
 }
 
 function outboxErrorMessage(code: string) {

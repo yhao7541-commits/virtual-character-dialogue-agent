@@ -503,6 +503,56 @@ export function acknowledgeRecoveryDraft(
   return draft;
 }
 
+export function requeueRecoveryDrafts(
+  accountId: string,
+  conversationId: string,
+  requestIds: readonly string[]
+): readonly OutboxTurn[] {
+  const current = getOutboxSnapshot(accountId, conversationId);
+  if (
+    !current.recoveryDrafts.length ||
+    requestIds.length !== current.recoveryDrafts.length
+  ) {
+    throw new Error("Recovery requeue requires one new id per draft");
+  }
+  if (
+    current.turns.length + current.recoveryDrafts.length > MAX_TURNS ||
+    new Set(requestIds).size !== requestIds.length ||
+    requestIds.some((requestId) =>
+      current.turns.some((turn) => turn.requestId === requestId)
+    )
+  ) {
+    throw new Error("Recovery requeue requires available unique request ids");
+  }
+
+  const recovered = current.recoveryDrafts.map((draft, index): OutboxTurn => {
+    const turn: OutboxTurn = {
+      accountId,
+      conversationId,
+      requestId: requestIds[index],
+      message: draft.message,
+      createdAt: draft.createdAt,
+      status: "queued",
+      ...(draft.supportMode ? { supportMode: draft.supportMode } : {}),
+      ...(draft.followUpMemoryId
+        ? { followUpMemoryId: draft.followUpMemoryId }
+        : {})
+    };
+    if (!isValidTurn(turn, accountId, conversationId)) {
+      throw new Error("Invalid recovery requeue turn");
+    }
+    return turn;
+  });
+
+  persist(accountId, conversationId, {
+    turns: [...current.turns, ...recovered],
+    recoveryDrafts: []
+  });
+  return getOutboxSnapshot(accountId, conversationId).turns.slice(
+    current.turns.length
+  );
+}
+
 export function migrateRecoveryDraftsToScope(
   accountId: string,
   conversationId: string,
