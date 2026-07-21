@@ -1,9 +1,28 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Local Character Voice Agent</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <script>
+      (() => {
+        const key = "companion-theme";
+        let preference = "system";
+        try {
+          const stored = localStorage.getItem(key);
+          if (["system", "light", "dark"].includes(stored)) preference = stored;
+        } catch {}
+        document.documentElement.dataset.theme =
+          preference === "light" || preference === "dark"
+            ? preference
+            : matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+      })();
+    </script>
+    <title>星夜低语 · AI 陪伴</title>
   </head>
   <body>
     <div id="root"></div>
