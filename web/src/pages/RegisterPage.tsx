@@ -46,9 +46,9 @@ export default function RegisterPage({ onShowLogin }: RegisterPageProps) {
   }
 
   return (
-    <ProductAccountShell eyebrow="先建立安全、清楚的陪伴边界" title="创建 AI 陪伴账户">
+    <ProductAccountShell formLabel="创建账户" title="创建账户">
       <p className="product-intro">
-        注册后将先选择你需要的陪伴方式。当前仅开放成年人使用。
+        完成后只需一次简短设置，就能为陪伴者起名并选择你偏好的陪伴方式。
       </p>
       <form className="product-form" onSubmit={handleSubmit}>
         <label>

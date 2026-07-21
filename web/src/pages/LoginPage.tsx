@@ -29,11 +29,11 @@ export default function LoginPage({ onShowRegister }: LoginPageProps) {
 
   return (
     <ProductAccountShell
-      eyebrow="给忙碌生活一个安静出口"
-      title="欢迎回到你的 AI 陪伴空间"
+      formLabel="登录"
+      title="欢迎回来"
     >
       <p className="product-intro">
-        这是面向日常倾诉与情绪陪伴的 AI 产品。你可以先完成账户设置，陪伴聊天将在下一阶段接入。
+        回到属于你的安静对话。你的角色名字、陪伴偏好和已确认记忆都会保留。
       </p>
       <form className="product-form" onSubmit={handleSubmit}>
         <label>
@@ -77,26 +77,33 @@ export default function LoginPage({ onShowRegister }: LoginPageProps) {
 
 type ProductAccountShellProps = {
   children: ReactNode;
-  eyebrow: string;
+  formLabel: string;
   title: string;
 };
 
 export function ProductAccountShell({
   children,
-  eyebrow,
+  formLabel,
   title
 }: ProductAccountShellProps) {
   return (
-    <main className="product-page">
-      <section className="product-auth-card">
-        <div className="product-brand-mark" aria-hidden="true">
-          <span />
-          <span />
-          <span />
+    <main className="account-page" data-product-shell>
+      <section aria-label="星夜低语" className="account-atmosphere">
+        <div className="account-brand">
+          <span aria-hidden="true">星</span>
+          <strong>星夜低语</strong>
         </div>
-        <p className="product-eyebrow">{eyebrow}</p>
-        <h1>{title}</h1>
-        {children}
+        <div className="account-atmosphere__copy">
+          <h2>夜深了，也可以慢慢说。</h2>
+          <p>一个安静、可信的 AI 陪伴空间。先听你说，再一起决定是否需要建议。</p>
+        </div>
+        <p className="account-boundary">AI 陪伴，不是真人，也不替代心理咨询或紧急服务。</p>
+      </section>
+      <section aria-label={formLabel} className="account-form-panel">
+        <div className="account-form-panel__inner">
+          <h1>{title}</h1>
+          {children}
+        </div>
       </section>
     </main>
   );

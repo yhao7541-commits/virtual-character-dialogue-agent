@@ -59,4 +59,33 @@ describe("OnboardingPage companion name", () => {
     expect(screen.getByText("请输入角色名字")).toBeInTheDocument();
     expect(completeOnboardingMock).not.toHaveBeenCalled();
   });
+
+  it("previews the normalized name while the user is typing", async () => {
+    const user = userEvent.setup();
+    render(<OnboardingPage />);
+
+    await user.type(
+      screen.getByLabelText("给你的陪伴者起个名字"),
+      "  Ｌｕｎａ１２  "
+    );
+
+    expect(screen.getByText("Luna12")).toBeInTheDocument();
+    expect(screen.getByText(/会这样陪你说话/)).toBeInTheDocument();
+  });
+
+  it("keeps the typed name and marks the field when validation fails", async () => {
+    const user = userEvent.setup();
+    render(<OnboardingPage />);
+    const input = screen.getByLabelText("给你的陪伴者起个名字");
+    const longName = "星".repeat(21);
+
+    await user.type(input, longName);
+    await user.click(screen.getByRole("radio", { name: /安静倾听/ }));
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("button", { name: "保存并进入" }));
+
+    expect(input).toHaveValue(longName);
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText("角色名字不能超过 20 个字符")).toBeInTheDocument();
+  });
 });

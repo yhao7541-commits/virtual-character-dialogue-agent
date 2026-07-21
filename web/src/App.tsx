@@ -101,7 +101,7 @@ function ProductApp() {
 
   if (restoring) {
     return (
-      <main className="product-page">
+      <main className="product-page product-session-state" data-product-shell>
         <section className="product-loading-card" aria-live="polite">
           <div className="product-loading-dot" aria-hidden="true" />
           <p>正在恢复你的账户状态…</p>
@@ -112,7 +112,7 @@ function ProductApp() {
 
   if (restoreError && auth.token) {
     return (
-      <main className="product-page">
+      <main className="product-page product-session-state" data-product-shell>
         <section
           className="product-loading-card product-restore-error-card"
           aria-live="polite"

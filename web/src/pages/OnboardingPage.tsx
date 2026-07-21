@@ -36,6 +36,8 @@ export default function OnboardingPage() {
   const [aiAcknowledged, setAiAcknowledged] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const nameError = error && validateCompanionName(companionName) ? error : null;
+  const previewName = normalizeCompanionName(companionName);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -65,30 +67,63 @@ export default function OnboardingPage() {
   }
 
   return (
-    <main className="product-page product-onboarding-page">
+    <main className="product-page product-onboarding-page" data-product-shell>
       <section className="product-onboarding-card">
-        <p className="product-eyebrow">只需一步</p>
-        <h1>你希望被怎样陪伴？</h1>
-        <div className="ai-disclosure">
-          <strong>AI陪伴，不是真人</strong>
-          <p>
-            它可以陪你倾诉与梳理日常感受，但不是心理咨询或紧急服务。遇到现实危险或紧急情况时，请优先联系当地紧急服务与可信赖的人。
-          </p>
-        </div>
+        <p className="product-eyebrow">开始之前</p>
+        <h1>认识你的陪伴者</h1>
+        <p className="product-intro">在同一页完成三个选择，之后随时可以修改角色名字。</p>
         <form className="product-form" onSubmit={handleSubmit}>
-          <label>
-            给你的陪伴者起个名字
-            <input
-              autoComplete="off"
-              name="companion_name"
-              onChange={(event) => setCompanionName(event.target.value)}
-              placeholder="例如：晚星"
-              type="text"
-              value={companionName}
-            />
-          </label>
-          <fieldset className="preference-fieldset">
-            <legend>选择一个主要陪伴偏好</legend>
+          <section className="onboarding-step" aria-labelledby="ai-identity-title">
+            <div className="onboarding-step__heading">
+              <span aria-hidden="true">1</span>
+              <h2 id="ai-identity-title">确认 AI 身份</h2>
+            </div>
+            <div className="ai-disclosure">
+              <strong>AI陪伴，不是真人</strong>
+              <p>
+                它可以陪你倾诉与梳理日常感受，但不是心理咨询或紧急服务。遇到现实危险或紧急情况时，请优先联系当地紧急服务与可信赖的人。
+              </p>
+            </div>
+            <label className="product-checkbox disclosure-checkbox">
+              <input
+                checked={aiAcknowledged}
+                name="ai_disclosure_acknowledged"
+                onChange={(event) => setAiAcknowledged(event.target.checked)}
+                type="checkbox"
+              />
+              <span>我了解正在与 AI 互动，并理解上述服务边界</span>
+            </label>
+          </section>
+          <section className="onboarding-step" aria-labelledby="companion-name-title">
+            <div className="onboarding-step__heading">
+              <span aria-hidden="true">2</span>
+              <h2 id="companion-name-title">给角色起个名字</h2>
+            </div>
+            <label>
+              给你的陪伴者起个名字
+              <input
+                aria-describedby={nameError ? "companion-name-error" : undefined}
+                aria-invalid={nameError ? "true" : undefined}
+                autoComplete="off"
+                name="companion_name"
+                onChange={(event) => setCompanionName(event.target.value)}
+                placeholder="例如：晚星"
+                type="text"
+                value={companionName}
+              />
+              {nameError ? (
+                <span className="field-error" id="companion-name-error">{nameError}</span>
+              ) : null}
+            </label>
+            {previewName && !validateCompanionName(companionName) ? (
+              <div className="companion-name-preview" aria-live="polite">
+                <span aria-hidden="true">{Array.from(previewName)[0]}</span>
+                <p><strong>{previewName}</strong> 会这样陪你说话</p>
+              </div>
+            ) : null}
+          </section>
+          <fieldset className="preference-fieldset onboarding-step">
+            <legend><span aria-hidden="true">3</span> 选择陪伴方式</legend>
             <div className="preference-grid">
               {PREFERENCES.map((item) => (
                 <label
@@ -110,16 +145,7 @@ export default function OnboardingPage() {
               ))}
             </div>
           </fieldset>
-          <label className="product-checkbox disclosure-checkbox">
-            <input
-              checked={aiAcknowledged}
-              name="ai_disclosure_acknowledged"
-              onChange={(event) => setAiAcknowledged(event.target.checked)}
-              type="checkbox"
-            />
-            <span>我了解正在与 AI 互动，并理解上述服务边界</span>
-          </label>
-          {error ? (
+          {error && !nameError ? (
             <p className="product-error" aria-live="polite">
               {error}
             </p>
