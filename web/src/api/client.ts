@@ -68,7 +68,11 @@ export async function apiRequest<T>(
     throw new ApiError(NETWORK_ERROR_MESSAGE, 0);
   }
 
-  if (response.status === 401) {
+  if (
+    response.status === 401 &&
+    token !== null &&
+    getAccessToken() === token
+  ) {
     clearAuth();
   }
   if (!response.ok) {

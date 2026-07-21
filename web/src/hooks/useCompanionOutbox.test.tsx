@@ -17,6 +17,7 @@ import type {
 } from "../types";
 import {
   disposeAllCompanionOutboxes,
+  disposeCompanionOutboxScope,
   useCompanionOutbox
 } from "./useCompanionOutbox";
 
@@ -472,6 +473,76 @@ describe("useCompanionOutbox", () => {
     expect(reconcileChat).toHaveBeenCalledTimes(6);
   });
 
+  it("restarts backoff at two seconds after a failed head is retried with a new id", async () => {
+    vi.useFakeTimers();
+    const first = enqueueOutboxTurn(accountId, conversationId, {
+      requestId: "11111111-1111-4111-8111-111111111111",
+      message: "retry me",
+      createdAt: "2026-07-21T00:00:00.000Z"
+    });
+    updateOutboxHead(accountId, conversationId, first.requestId, {
+      status: "unknown"
+    });
+    const reconcileChat = vi.fn().mockResolvedValue({
+      status: "failed",
+      failure_code: "request_abandoned"
+    });
+    const hook = renderOutbox({
+      reconcileChat,
+      sendChat: vi.fn().mockRejectedValue(new ApiError("offline", 0))
+    });
+
+    await act(async () => hook.result.current.reconcileNow());
+    expect(hook.result.current.turns[0].status).toBe("failed");
+    act(() => hook.result.current.retryFailed(first.requestId));
+    await act(async () => Promise.resolve());
+    expect(hook.result.current.turns[0].status).toBe("unknown");
+
+    await act(async () => vi.advanceTimersByTimeAsync(1_999));
+    expect(reconcileChat).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(reconcileChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("restarts backoff at two seconds after abandoning a failed head", async () => {
+    vi.useFakeTimers();
+    const first = enqueueOutboxTurn(accountId, conversationId, {
+      requestId: "11111111-1111-4111-8111-111111111111",
+      message: "abandon me",
+      createdAt: "2026-07-21T00:00:00.000Z"
+    });
+    updateOutboxHead(accountId, conversationId, first.requestId, {
+      status: "unknown"
+    });
+    enqueueOutboxTurn(accountId, conversationId, {
+      requestId: "22222222-2222-4222-8222-222222222222",
+      message: "next head",
+      createdAt: "2026-07-21T00:00:01.000Z"
+    });
+    const reconcileChat = vi.fn().mockResolvedValue({
+      status: "failed",
+      failure_code: "request_abandoned"
+    });
+    const hook = renderOutbox({
+      reconcileChat,
+      sendChat: vi.fn().mockRejectedValue(new ApiError("offline", 0))
+    });
+
+    await act(async () => hook.result.current.reconcileNow());
+    expect(hook.result.current.turns[0].status).toBe("failed");
+    act(() => hook.result.current.abandon(first.requestId));
+    await act(async () => Promise.resolve());
+    expect(hook.result.current.turns[0]).toMatchObject({
+      message: "next head",
+      status: "unknown"
+    });
+
+    await act(async () => vi.advanceTimersByTimeAsync(1_999));
+    expect(reconcileChat).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(reconcileChat).toHaveBeenCalledTimes(2);
+  });
+
   it("moves conflicts and missing conversations to ordered recovery drafts without old ids", async () => {
     const onRebuildConversation = vi.fn();
     const hook = renderOutbox({
@@ -582,6 +653,36 @@ describe("useCompanionOutbox", () => {
     expect(
       migratedSend.mock.calls.some(([payload]) => oldIds.includes(payload.request_id))
     ).toBe(false);
+  });
+
+  it("ignores a late conversation recreation after its scope is disposed", async () => {
+    const pendingRecreation = deferred<string>();
+    const onScopeMigrated = vi.fn();
+    const hook = renderOutbox({
+      sendChat: vi
+        .fn()
+        .mockRejectedValue(trustedError(404, "conversation_not_found")),
+      recreateConversation: vi.fn().mockReturnValue(pendingRecreation.promise),
+      onScopeMigrated
+    });
+    act(() => hook.result.current.enqueue({ message: "keep as recovery" }));
+    await waitFor(() =>
+      expect(hook.result.current.recoveryDrafts).toHaveLength(1)
+    );
+
+    act(() => disposeCompanionOutboxScope(accountId, conversationId));
+    await act(async () => {
+      pendingRecreation.resolve("conversation-late");
+      await pendingRecreation.promise;
+      await Promise.resolve();
+    });
+
+    expect(getOutboxSnapshot(accountId, conversationId).recoveryDrafts).toHaveLength(1);
+    expect(getOutboxSnapshot(accountId, "conversation-late")).toEqual({
+      turns: [],
+      recoveryDrafts: []
+    });
+    expect(onScopeMigrated).not.toHaveBeenCalled();
   });
 
   it("stops repeated unavailable outcomes after a not_found reconciliation", async () => {

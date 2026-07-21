@@ -253,6 +253,8 @@ export class CompanionOutboxController {
   }
 
   enqueue(input: EnqueueInput): OutboxTurn {
+    const startsNewHead =
+      getOutboxSnapshot(this.accountId, this.conversationId).turns.length === 0;
     const turn = enqueueOutboxTurn(this.accountId, this.conversationId, {
       requestId: crypto.randomUUID(),
       message: input.message,
@@ -262,11 +264,15 @@ export class CompanionOutboxController {
         : {}),
       createdAt: input.createdAt ?? new Date().toISOString()
     });
+    if (startsNewHead) this.resetBackoff();
     this.kick();
     return turn;
   }
 
   retryFailed(requestId: string): OutboxTurn {
+    const replacesHead =
+      getOutboxSnapshot(this.accountId, this.conversationId).turns[0]
+        ?.requestId === requestId;
     const turn = retryFailedOutboxTurn(
       this.accountId,
       this.conversationId,
@@ -274,18 +280,23 @@ export class CompanionOutboxController {
       crypto.randomUUID()
     );
     this.deliveredRequestIds.delete(requestId);
+    if (replacesHead) this.resetBackoff();
     this.setError(null);
     this.kick();
     return turn;
   }
 
   abandon(requestId: string): void {
+    const abandonsHead =
+      getOutboxSnapshot(this.accountId, this.conversationId).turns[0]
+        ?.requestId === requestId;
     abandonOutboxTurn(
       this.accountId,
       this.conversationId,
       requestId
     );
     this.deliveredRequestIds.delete(requestId);
+    if (abandonsHead) this.resetBackoff();
     this.setError(null);
     this.kick();
   }
@@ -357,6 +368,14 @@ export class CompanionOutboxController {
     );
   }
 
+  private ownsScope(generation: number): boolean {
+    return (
+      !this.disposed &&
+      this.generation === generation &&
+      registry.get(registryKey(this.accountId, this.conversationId)) === this
+    );
+  }
+
   private kick(): void {
     if (this.disposed || this.operation || this.timer !== null) return;
     const stored = getOutboxSnapshot(this.accountId, this.conversationId);
@@ -379,6 +398,7 @@ export class CompanionOutboxController {
       updateOutboxHead(this.accountId, this.conversationId, head.requestId, {
         status: "failed"
       });
+      this.resetBackoff();
       this.setError({
         code: "invalid_companion_name",
         action: "complete_onboarding"
@@ -450,6 +470,7 @@ export class CompanionOutboxController {
       updateOutboxHead(this.accountId, this.conversationId, head.requestId, {
         status: "failed"
       });
+      this.resetBackoff();
       this.setError({ code: reconciliation.failure_code, action: "retry" });
       return;
     }
@@ -481,7 +502,7 @@ export class CompanionOutboxController {
     if (!this.isCurrent(generation, requestId)) return;
     removeOutboxHead(this.accountId, this.conversationId, requestId);
     this.deliveredRequestIds.delete(requestId);
-    this.backoffIndex = 0;
+    this.resetBackoff();
     this.setError(null);
   }
 
@@ -507,11 +528,13 @@ export class CompanionOutboxController {
       disposition = { kind: "follow_up_invalid", code: disposition.code };
     }
     if (disposition.kind === "unauthorized") {
+      this.resetBackoff();
       this.callbacks.forEach((callbacks) => callbacks.onUnauthorized?.());
       disposeAllCompanionOutboxes({ clearStorage: true });
       return;
     }
     if (disposition.kind === "rebuild") {
+      this.resetBackoff();
       const drafts = recoverUnsafeOutbox(
         this.accountId,
         this.conversationId,
@@ -528,6 +551,7 @@ export class CompanionOutboxController {
       );
       try {
         const nextConversationId = await this.runtime.recreateConversation();
+        if (!this.ownsScope(generation)) return;
         if (
           !nextConversationId.trim() ||
           nextConversationId === this.conversationId
@@ -553,6 +577,7 @@ export class CompanionOutboxController {
       return;
     }
     if (disposition.kind === "corrupt") {
+      this.resetBackoff();
       recoverUnsafeOutbox(
         this.accountId,
         this.conversationId,
@@ -566,6 +591,7 @@ export class CompanionOutboxController {
         status: "failed",
         followUpMemoryId: undefined
       });
+      this.resetBackoff();
       this.setError({
         code: disposition.code,
         action: "confirm_without_follow_up"
@@ -576,6 +602,7 @@ export class CompanionOutboxController {
       updateOutboxHead(this.accountId, this.conversationId, requestId, {
         status: "failed"
       });
+      this.resetBackoff();
       this.setError({ code: disposition.code, action: disposition.action });
       return;
     }
@@ -613,6 +640,10 @@ export class CompanionOutboxController {
   private clearTimer(): void {
     if (this.timer !== null) window.clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  private resetBackoff(): void {
+    this.backoffIndex = 0;
   }
 }
 

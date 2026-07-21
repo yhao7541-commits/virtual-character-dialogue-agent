@@ -1,9 +1,43 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  enqueueOutboxTurn,
+  getOutboxSnapshot
+} from "../stores/productChatOutbox";
+import {
+  clearAuth,
+  getAccessToken,
+  setAuth
+} from "../stores/authStore";
 import { ApiError, apiRequest } from "./client";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+function authenticate(id: string): void {
+  setAuth({
+    access_token: `token-${id}`,
+    token_type: "bearer",
+    user: {
+      id,
+      email: `${id}@example.com`,
+      companion_name: "Yunqiao",
+      support_preference: "listen",
+      onboarding_complete: true
+    }
+  });
+}
+
 describe("ApiError response metadata", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    clearAuth();
+    vi.unstubAllGlobals();
+  });
 
   it("marks a same-origin JSON string detail as trusted", async () => {
     vi.stubGlobal(
@@ -177,5 +211,88 @@ describe("ApiError response metadata", () => {
         response: { trustedJson: false, detailKind: "invalid" }
       });
     }
+  });
+
+  it("does not let a late 401 from an old token clear the new account", async () => {
+    const pending = deferred<Response>();
+    const fetchMock = vi.fn().mockReturnValue(pending.promise);
+    authenticate("old-account");
+    vi.stubGlobal("fetch", fetchMock);
+
+    const request = apiRequest("/api/v1/chat").catch((caught) => caught);
+    expect(fetchMock.mock.calls[0][1].headers.get("Authorization")).toBe(
+      "Bearer token-old-account"
+    );
+
+    authenticate("new-account");
+    enqueueOutboxTurn("new-account", "new-conversation", {
+      requestId: "11111111-1111-4111-8111-111111111111",
+      message: "keep new work",
+      createdAt: "2026-07-21T00:00:00.000Z"
+    });
+    pending.resolve(
+      new Response(JSON.stringify({ detail: "Authentication required." }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" }
+      })
+    );
+
+    await request;
+
+    expect(getAccessToken()).toBe("token-new-account");
+    expect(
+      getOutboxSnapshot("new-account", "new-conversation").turns
+    ).toHaveLength(1);
+  });
+
+  it("does not let a late 401 from an unauthenticated request clear a later login", async () => {
+    const pending = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(pending.promise));
+
+    const request = apiRequest("/api/v1/public").catch((caught) => caught);
+    authenticate("new-account");
+    enqueueOutboxTurn("new-account", "new-conversation", {
+      requestId: "22222222-2222-4222-8222-222222222222",
+      message: "keep post-login work",
+      createdAt: "2026-07-21T00:00:00.000Z"
+    });
+    pending.resolve(
+      new Response(JSON.stringify({ detail: "Authentication required." }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" }
+      })
+    );
+
+    await request;
+
+    expect(getAccessToken()).toBe("token-new-account");
+    expect(
+      getOutboxSnapshot("new-account", "new-conversation").turns
+    ).toHaveLength(1);
+  });
+
+  it("clears auth and outbox when the current token receives a 401", async () => {
+    authenticate("current-account");
+    enqueueOutboxTurn("current-account", "current-conversation", {
+      requestId: "33333333-3333-4333-8333-333333333333",
+      message: "clear current work",
+      createdAt: "2026-07-21T00:00:00.000Z"
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "Authentication required." }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" }
+        })
+      )
+    );
+
+    await apiRequest("/api/v1/chat").catch((caught) => caught);
+
+    expect(getAccessToken()).toBeNull();
+    expect(
+      getOutboxSnapshot("current-account", "current-conversation").turns
+    ).toEqual([]);
   });
 });
