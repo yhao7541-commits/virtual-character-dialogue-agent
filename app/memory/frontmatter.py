@@ -50,6 +50,19 @@ def validate_topic_frontmatter(data: dict[str, Any]) -> dict[str, Any]:
     return validated
 
 
+def format_frontmatter(data: dict[str, Any], body: str) -> str:
+    validated = validate_topic_frontmatter(data)
+    del validated
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("memory content must be a non-empty string")
+    raw_frontmatter = yaml.safe_dump(
+        data,
+        allow_unicode=True,
+        sort_keys=False,
+    ).strip()
+    return f"---\n{raw_frontmatter}\n---\n{body.strip()}\n"
+
+
 def _required_string(value: Any, field_name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} must be a non-empty string")
@@ -79,4 +92,3 @@ def _priority(value: Any) -> int:
     if value < 1 or value > 5:
         raise ValueError("priority must be an integer from 1 to 5")
     return value
-

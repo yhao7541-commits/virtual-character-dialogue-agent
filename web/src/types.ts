@@ -42,27 +42,74 @@ export type MemoryTopic = {
   updated_at?: string;
 };
 
+export type MemoryTopicDetail = MemoryTopic & {
+  content: string;
+};
+
 export type CharacterSummary = {
   id: string;
   name: string;
   profile: string;
+  personality: string;
   speaking_style: string;
+  boundaries: string;
+  welcome_description?: string | null;
+  is_builtin: boolean;
+  is_editable: boolean;
+};
+
+export type CharacterInput = {
+  name: string;
+  profile: string;
+  personality: string;
+  speaking_style: string;
+  boundaries: string;
   welcome_description?: string | null;
 };
 
 export type ChatRequest = {
-  user_id: string;
   character_id: string;
   conversation_id?: string;
   message: string;
 };
 
 export type ChatResponse = {
+  conversation_id: string;
   reply: string;
   rag_used: boolean;
   rag_chunks: RagChunk[];
   memory_updates: Record<string, unknown>;
   trace: SkillTraceItem[];
+};
+
+export type User = {
+  id: string;
+  email: string;
+  created_at: string;
+};
+
+export type AuthCredentials = {
+  email: string;
+  password: string;
+};
+
+export type ConversationSummary = {
+  id: string;
+  character_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+};
+
+export type ConversationDetail = ConversationSummary & {
+  user_id: string;
+  messages: Array<{
+    id: string;
+    role: ChatRole;
+    content: string;
+    created_at: string;
+  }>;
 };
 
 export type VoiceChatRequest = {
@@ -74,6 +121,7 @@ export type VoiceChatRequest = {
 };
 
 export type VoiceChatResponse = {
+  conversation_id: string;
   user_text: string;
   reply_text: string;
   audio_url: string;

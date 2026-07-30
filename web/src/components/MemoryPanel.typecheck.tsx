@@ -15,11 +15,10 @@ const sampleTopic: MemoryTopic = {
 };
 
 const renderedPanel: ReactElement = (
-  <MemoryPanel characterId="character_001" refreshToken={1} userId="local_user" />
+  <MemoryPanel characterId="character_001" refreshToken={1} />
 );
-const listFn: (userId: string, characterId: string) => Promise<MemoryTopic[]> = listMemories;
+const listFn: (characterId: string) => Promise<MemoryTopic[]> = listMemories;
 const deleteFn: (
-  userId: string,
   characterId: string,
   topicPath: string
 ) => Promise<void> = deleteMemoryTopic;

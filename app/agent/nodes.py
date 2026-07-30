@@ -19,6 +19,7 @@ from app.context.context_packer import ContextBudget, pack_chat_context_with_rep
 from app.llm.llm_client import BaseLLMClient, ToolCall, ToolCallResult, ToolDefinition
 from app.llm.llm_client import to_langchain_messages
 from app.memory.context_builder import build_memory_context
+from app.memory.file_store import memory_root
 from app.memory.memory_writer import write_from_turn
 from app.memory.memory_retriever import retrieve_topics
 from app.rag.rag_adapter import DEFAULT_TOP_K, RAGAdapter
@@ -93,8 +94,12 @@ def load_context_node(state: AgentState) -> AgentState:
     conversation_id = _required_state_string(state, "conversation_id")
     message = _required_state_string(state, "message")
 
-    character = _load_character(character_id, state.get("character_manager"))
-    del user_id, message
+    character = _load_character(
+        character_id,
+        state.get("character_manager"),
+        user_id=user_id,
+    )
+    del message
     memories = {"topics": [], "context": ""}
     conversation_summary = load_conversation_summary(conversation_id)["summary"]
     conversation_history = load_recent_messages(conversation_id, max_turns=RECENT_HISTORY_TURNS)
@@ -107,8 +112,15 @@ def load_context_node(state: AgentState) -> AgentState:
     }
 
 
-def _load_character(character_id: str, character_manager: Any | None = None) -> dict[str, Any]:
+def _load_character(
+    character_id: str,
+    character_manager: Any | None = None,
+    *,
+    user_id: str = "",
+) -> dict[str, Any]:
     manager = character_manager or CharacterManager()
+    if user_id and hasattr(manager, "get_character_for_user"):
+        return manager.get_character_for_user(user_id, character_id)
     return manager.get_character(character_id)
 
 
@@ -122,6 +134,70 @@ def _load_memories(
     return {
         "topics": topics,
         "context": build_memory_context(always_load=[], topics=topics),
+    }
+
+
+def load_memory_context_node(state: AgentState) -> AgentState:
+    trace = list(state.get("trace", []))
+    query = _required_state_string(state, "message")
+    if not bool(state.get("memory_enabled", True)):
+        trace.append(
+            {
+                "skill": "memory.search",
+                "status": "skipped",
+                "latency_ms": 0,
+                "summary": {"reason": "memory disabled"},
+            }
+        )
+        return {
+            **state,
+            "memories": {"topics": [], "context": ""},
+            "memory_preloaded": True,
+            "memory_query": query,
+            "trace": trace,
+        }
+
+    started_at = perf_counter()
+    try:
+        user_id = _required_state_string(state, "user_id")
+        character_id = _required_state_string(state, "character_id")
+        if memory_root(user_id, character_id).exists():
+            memories = _load_memories(
+                user_id,
+                character_id,
+                _required_state_string(state, "conversation_id"),
+                query,
+            )
+        else:
+            memories = {"topics": [], "context": ""}
+        trace.append(
+            {
+                "skill": "memory.search",
+                "status": "ok",
+                "latency_ms": int((perf_counter() - started_at) * 1000),
+                "summary": {
+                    "topic_count": len(memories.get("topics", [])),
+                    "retrieval_method": "hybrid",
+                },
+            }
+        )
+    except Exception as exc:
+        memories = {"topics": [], "context": ""}
+        trace.append(
+            {
+                "skill": "memory.search",
+                "status": "error",
+                "latency_ms": int((perf_counter() - started_at) * 1000),
+                "summary": {"retrieval_method": "hybrid"},
+                "error": str(exc),
+            }
+        )
+    return {
+        **state,
+        "memories": memories,
+        "memory_preloaded": True,
+        "memory_query": query,
+        "trace": trace,
     }
 
 
@@ -246,6 +322,7 @@ def create_route_rag_node(llm_client: BaseLLMClient | None = None):
                 "reason": decision.reason,
             },
             "rag_query": decision.rewritten_query or message,
+            "rag_routed": True,
             "trace": trace,
         }
 
@@ -279,7 +356,13 @@ def create_rag_search_node(
                     "summary": {"reason": "rag adapter not configured"},
                 }
             )
-            return {**state, "rag_used": False, "rag_chunks": [], "trace": trace}
+            return {
+                **state,
+                "rag_used": False,
+                "rag_chunks": [],
+                "rag_search_query": query,
+                "trace": trace,
+            }
 
         try:
             chunks = rag_adapter.retrieve(query, top_k=DEFAULT_TOP_K, collection=collection)
@@ -293,7 +376,13 @@ def create_rag_search_node(
                     "error": str(exc),
                 }
             )
-            return {**state, "rag_used": False, "rag_chunks": [], "trace": trace}
+            return {
+                **state,
+                "rag_used": False,
+                "rag_chunks": [],
+                "rag_search_query": query,
+                "trace": trace,
+            }
 
         public_chunks = [_public_chunk(chunk) for chunk in chunks]
         trace.append(
@@ -312,6 +401,7 @@ def create_rag_search_node(
             **state,
             "rag_used": bool(public_chunks),
             "rag_chunks": public_chunks,
+            "rag_search_query": query,
             "trace": trace,
         }
 
@@ -487,8 +577,19 @@ def _run_memory_tool_call(
     conversation_id = _required_state_string(state, "conversation_id")
     memories = {"topics": [], "context": ""}
 
-    started_at = perf_counter()
     query = _tool_query(tool_call) or _required_state_string(state, "message")
+    if state.get("memory_preloaded") and state.get("memory_query") == query:
+        memories = dict(state.get("memories", memories))
+        return (
+            ToolMessage(
+                content=json.dumps(_public_memory_tool_result(memories), ensure_ascii=False),
+                tool_call_id=tool_call.id,
+            ),
+            memories,
+            trace,
+        )
+
+    started_at = perf_counter()
     top_k = _tool_top_k(tool_call)
     try:
         topics = retrieve_topics(
@@ -554,6 +655,21 @@ def _run_rag_tool_call(
     started_at = perf_counter()
     query = _tool_query(tool_call) or _required_state_string(state, "message")
     top_k = _tool_top_k(tool_call, default=DEFAULT_TOP_K)
+
+    if state.get("rag_routed") and state.get("rag_search_query") == query:
+        existing_chunks = list(state.get("rag_chunks", []))
+        return (
+            ToolMessage(
+                content=json.dumps(
+                    _public_rag_tool_result(existing_chunks),
+                    ensure_ascii=False,
+                ),
+                tool_call_id=tool_call.id,
+            ),
+            existing_chunks,
+            bool(existing_chunks),
+            trace,
+        )
 
     if rag_adapter is None:
         trace.append(

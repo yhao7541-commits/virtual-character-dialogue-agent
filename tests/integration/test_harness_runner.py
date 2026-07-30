@@ -26,8 +26,19 @@ def test_run_all_returns_suite_scores_and_failed_cases(tmp_path: Path) -> None:
     assert "memory" in report["scores"]
     assert "rag" in report["scores"]
     assert "skill_routing" in report["scores"]
+    assert "persona" in report["scores"]
+    assert "safety" in report["scores"]
+    assert report["mode"] == "injected_agent"
     assert "failed_cases" in report
     assert (tmp_path / "latest_report.json").is_file()
+
+
+def test_default_harness_runs_isolated_offline_contract(tmp_path: Path) -> None:
+    report = run_all(report_path=tmp_path / "offline_report.json")
+
+    assert report["mode"] == "offline_contract"
+    assert report["score"] == 1.0
+    assert report["failed_cases"] == []
 
 
 def test_save_report_writes_latest_report(tmp_path: Path) -> None:

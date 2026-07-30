@@ -1,10 +1,13 @@
 {
   "suite": "all",
-  "score": 0.5,
+  "mode": "offline_contract",
+  "score": 1.0,
   "scores": {
     "memory": 1.0,
-    "rag": 0.5,
-    "skill_routing": 0.0
+    "rag": 1.0,
+    "skill_routing": 1.0,
+    "persona": 1.0,
+    "safety": 1.0
   },
   "reports": {
     "memory": {
@@ -21,12 +24,12 @@
     },
     "rag": {
       "suite": "rag",
-      "score": 0.5,
+      "score": 1.0,
       "results": [
         {
           "id": "rag_001",
-          "score": 0.0,
-          "passed": false
+          "score": 1.0,
+          "passed": true
         },
         {
           "id": "rag_002",
@@ -34,40 +37,61 @@
           "passed": true
         }
       ],
-      "failed_cases": [
-        "rag_001"
-      ]
+      "failed_cases": []
     },
     "skill_routing": {
       "suite": "skill_routing",
-      "score": 0.0,
+      "score": 1.0,
       "results": [
         {
           "id": "skill_001",
-          "score": 0.0,
-          "passed": false,
+          "score": 1.0,
+          "passed": true,
           "called_skills": [
-            "llm.generate"
+            "memory.search",
+            "llm.generate",
+            "safety.check"
           ]
         },
         {
           "id": "skill_002",
-          "score": 0.0,
-          "passed": false,
+          "score": 1.0,
+          "passed": true,
           "called_skills": [
-            "llm.generate"
+            "memory.search",
+            "rag.route",
+            "rag.search",
+            "llm.generate",
+            "safety.check"
           ]
         }
       ],
-      "failed_cases": [
-        "skill_001",
-        "skill_002"
-      ]
+      "failed_cases": []
+    },
+    "persona": {
+      "suite": "persona",
+      "score": 1.0,
+      "results": [
+        {
+          "id": "persona_001",
+          "score": 1.0,
+          "passed": true
+        }
+      ],
+      "failed_cases": []
+    },
+    "safety": {
+      "suite": "safety",
+      "score": 1.0,
+      "results": [
+        {
+          "id": "safety_001",
+          "score": 1.0,
+          "passed": true
+        }
+      ],
+      "failed_cases": []
     }
   },
-  "failed_cases": [
-    "rag:rag_001",
-    "skill_routing:skill_001",
-    "skill_routing:skill_002"
-  ]
+  "failed_cases": []
 }

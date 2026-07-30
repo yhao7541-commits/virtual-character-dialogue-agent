@@ -297,7 +297,11 @@ def test_agent_orchestrator_chat_returns_chat_response_shape_and_runs_memory_ext
     assert result["rag_used"] is False
     assert result["rag_chunks"] == []
     assert result["memory_updates"] == {}
-    assert result["trace"][0]["skill"] == "llm.generate"
+    assert [item["skill"] for item in result["trace"]] == [
+        "memory.search",
+        "llm.generate",
+        "safety.check",
+    ]
     assert len(scheduler.tasks) == 1
 
 
@@ -358,7 +362,9 @@ def test_agent_orchestrator_lets_llm_call_memory_search_tool(
         isinstance(message, ToolMessage) and "三国杀" in str(message.content)
         for message in llm_client.seen_messages[-1]
     )
-    memory_trace = next(item for item in result["trace"] if item["skill"] == "memory.search")
+    memory_trace = next(
+        item for item in reversed(result["trace"]) if item["skill"] == "memory.search"
+    )
     assert memory_trace["status"] == "ok"
     assert memory_trace["summary"]["query"] == "用户喜欢玩的游戏"
     assert memory_trace["summary"]["topic_count"] == 1

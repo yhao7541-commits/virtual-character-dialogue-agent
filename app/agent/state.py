@@ -25,6 +25,8 @@ class AgentState(TypedDict, total=False):
     character_manager: Any
     character: dict[str, Any]
     memories: dict[str, Any]
+    memory_preloaded: bool
+    memory_query: str
     conversation_summary: dict[str, Any]
     conversation_history: list[dict[str, Any]]
     context_budget: ContextBudget
@@ -34,6 +36,8 @@ class AgentState(TypedDict, total=False):
     reply: str
     rag_decision: dict[str, Any]
     rag_query: str
+    rag_search_query: str
+    rag_routed: bool
     rag_adapter: RAGAdapter
     rag_collection: str
     rag_used: bool

@@ -4,7 +4,37 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
+
+
+class PrivateCharacterStore(Protocol):
+    def list_private_characters(self, owner_id: str) -> list[dict[str, Any]]:
+        """Return private characters owned by one user."""
+
+    def get_private_character(
+        self,
+        owner_id: str,
+        character_id: str,
+    ) -> dict[str, Any] | None:
+        """Return one private character if it belongs to the user."""
+
+    def create_private_character(
+        self,
+        owner_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Create a private character."""
+
+    def update_private_character(
+        self,
+        owner_id: str,
+        character_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Update a private character."""
+
+    def delete_private_character(self, owner_id: str, character_id: str) -> bool:
+        """Delete a private character."""
 
 
 REQUIRED_PROFILE_FIELDS = {
@@ -30,8 +60,14 @@ HIGH_RISK_MATERIAL_FIELDS = {
 
 
 class CharacterManager:
-    def __init__(self, profile_dir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        profile_dir: str | Path | None = None,
+        *,
+        private_store: PrivateCharacterStore | None = None,
+    ) -> None:
         self.profile_dir = Path(profile_dir) if profile_dir is not None else Path(__file__).parent / "profiles"
+        self.private_store = private_store
 
     def get_character(self, character_id: str) -> dict[str, Any]:
         character_id = _required_string(character_id, "character_id")
@@ -52,6 +88,68 @@ class CharacterManager:
         for profile in profiles:
             self.validate_profile(profile)
         return sorted(profiles, key=lambda profile: profile["id"])
+
+    def list_characters_for_user(self, user_id: str) -> list[dict[str, Any]]:
+        built_in = [
+            {**profile, "is_builtin": True, "is_editable": False}
+            for profile in self.list_characters()
+        ]
+        if self.private_store is None:
+            return built_in
+        private = self.private_store.list_private_characters(user_id)
+        for profile in private:
+            self.validate_profile(profile)
+        return [*built_in, *private]
+
+    def get_character_for_user(self, user_id: str, character_id: str) -> dict[str, Any]:
+        try:
+            return {
+                **self.get_character(character_id),
+                "is_builtin": True,
+                "is_editable": False,
+            }
+        except ValueError:
+            pass
+        if self.private_store is None:
+            raise ValueError(f"Character profile not found: {character_id}")
+        profile = self.private_store.get_private_character(user_id, character_id)
+        if profile is None:
+            raise ValueError(f"Character profile not found: {character_id}")
+        self.validate_profile(profile)
+        return profile
+
+    def create_character_for_user(
+        self,
+        user_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any]:
+        if self.private_store is None:
+            raise RuntimeError("Private character storage is not configured")
+        profile = self.private_store.create_private_character(user_id, fields)
+        self.validate_profile(profile)
+        return profile
+
+    def update_character_for_user(
+        self,
+        user_id: str,
+        character_id: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        if (self.profile_dir / f"{character_id}.json").exists():
+            raise PermissionError("Built-in characters are read-only")
+        if self.private_store is None:
+            return None
+        profile = self.private_store.update_private_character(user_id, character_id, fields)
+        if profile is not None:
+            self.validate_profile(profile)
+        return profile
+
+    def delete_character_for_user(self, user_id: str, character_id: str) -> bool:
+        if (self.profile_dir / f"{character_id}.json").exists():
+            raise PermissionError("Built-in characters are read-only")
+        if self.private_store is None:
+            return False
+        return self.private_store.delete_private_character(user_id, character_id)
 
     @staticmethod
     def validate_profile(profile: dict[str, Any]) -> None:

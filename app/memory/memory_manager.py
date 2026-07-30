@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.core.paths import data_dir
 from app.memory.file_store import ensure_memory_layout, list_topic_files, memory_root
-from app.memory.frontmatter import parse_frontmatter, validate_topic_frontmatter
+from app.memory.frontmatter import (
+    format_frontmatter,
+    parse_frontmatter,
+    validate_topic_frontmatter,
+)
 
 INDEX_VERSION = 1
 _SESSION_CONTEXT: dict[str, tuple[str, str]] = {}
@@ -113,6 +120,72 @@ def delete_memory_topic(user_id: str, character_id: str, topic_path: str) -> dic
     return {"deleted": True, "topic_path": topic_path}
 
 
+def get_memory_topic(
+    user_id: str,
+    character_id: str,
+    topic_path: str,
+) -> dict[str, Any]:
+    ensure_memory_layout(user_id, character_id)
+    root = memory_root(user_id, character_id)
+    resolved_topic_path = _resolve_topic_path(root, topic_path)
+    if not resolved_topic_path.exists():
+        raise ValueError(f"Memory topic not found: {topic_path}")
+    data, body = parse_frontmatter(resolved_topic_path.read_text(encoding="utf-8"))
+    topic = validate_topic_frontmatter(data)
+    return {
+        "path": topic_path,
+        "name": topic["name"],
+        "description": topic["description"],
+        "type": topic["type"],
+        "keywords": topic["keywords"],
+        "priority": topic["priority"],
+        "updated_at": str(data.get("updated_at") or ""),
+        "content": body.strip(),
+    }
+
+
+def update_memory_topic(
+    user_id: str,
+    character_id: str,
+    topic_path: str,
+    *,
+    description: str,
+    content: str,
+) -> dict[str, Any]:
+    description = _editable_text(description, "description", max_length=4000)
+    content = _editable_text(content, "content", max_length=12000)
+    ensure_memory_layout(user_id, character_id)
+    root = memory_root(user_id, character_id)
+    resolved_topic_path = _resolve_topic_path(root, topic_path)
+    if not resolved_topic_path.exists():
+        raise ValueError(f"Memory topic not found: {topic_path}")
+
+    data, _body = parse_frontmatter(resolved_topic_path.read_text(encoding="utf-8"))
+    validate_topic_frontmatter(data)
+    data["description"] = description
+    data["updated_at"] = datetime.now(UTC).isoformat()
+    resolved_topic_path.write_text(
+        format_frontmatter(data, content),
+        encoding="utf-8",
+    )
+    rebuild_index(user_id, character_id)
+    return get_memory_topic(user_id, character_id, topic_path)
+
+
+def delete_character_memory(user_id: str, character_id: str) -> bool:
+    root = memory_root(user_id, character_id)
+    if not root.exists():
+        return False
+    resolved_root = root.resolve()
+    resolved_memory_base = (data_dir() / "memory").resolve()
+    try:
+        resolved_root.relative_to(resolved_memory_base)
+    except ValueError as exc:
+        raise ValueError("Memory path must stay within the configured memory directory") from exc
+    shutil.rmtree(resolved_root)
+    return True
+
+
 def _topic_index_entry(root: Path, topic_path: Path) -> dict[str, Any] | None:
     try:
         data, _body = parse_frontmatter(topic_path.read_text(encoding="utf-8"))
@@ -161,3 +234,12 @@ def _remove_memory_index_entry(memory_index_path: Path, topic_path: str) -> None
     lines = memory_index_path.read_text(encoding="utf-8").splitlines()
     kept_lines = [line for line in lines if topic_path not in line]
     memory_index_path.write_text("\n".join(kept_lines).rstrip() + "\n", encoding="utf-8")
+
+
+def _editable_text(value: str, field_name: str, *, max_length: int) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+    cleaned = value.strip()
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} is too long")
+    return cleaned

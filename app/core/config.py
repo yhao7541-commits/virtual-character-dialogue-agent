@@ -44,6 +44,17 @@ class Settings:
     voice_clone_base_url: str = "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/customization"
     memory_enabled: bool = True
     harness_output_dir: str = "harness/reports"
+    session_cookie_name: str = "character_session"
+    session_ttl_hours: int = 168
+    legacy_api_enabled: bool = True
+    web_dist_dir: str = "web/dist"
+    auth_attempt_limit: int = 8
+    auth_attempt_window_seconds: int = 900
+    trusted_origins: str = ""
+    background_jobs_enabled: bool = True
+    background_job_max_attempts: int = 3
+    background_job_poll_interval_ms: int = 250
+    background_job_retention_hours: int = 168
 
 
 _ENV_TO_FIELD = {
@@ -81,6 +92,17 @@ _ENV_TO_FIELD = {
     "VOICE_CLONE_BASE_URL": "voice_clone_base_url",
     "MEMORY_ENABLED": "memory_enabled",
     "HARNESS_OUTPUT_DIR": "harness_output_dir",
+    "SESSION_COOKIE_NAME": "session_cookie_name",
+    "SESSION_TTL_HOURS": "session_ttl_hours",
+    "LEGACY_API_ENABLED": "legacy_api_enabled",
+    "WEB_DIST_DIR": "web_dist_dir",
+    "AUTH_ATTEMPT_LIMIT": "auth_attempt_limit",
+    "AUTH_ATTEMPT_WINDOW_SECONDS": "auth_attempt_window_seconds",
+    "TRUSTED_ORIGINS": "trusted_origins",
+    "BACKGROUND_JOBS_ENABLED": "background_jobs_enabled",
+    "BACKGROUND_JOB_MAX_ATTEMPTS": "background_job_max_attempts",
+    "BACKGROUND_JOB_POLL_INTERVAL_MS": "background_job_poll_interval_ms",
+    "BACKGROUND_JOB_RETENTION_HOURS": "background_job_retention_hours",
 }
 
 _BOOL_FIELDS = {
@@ -88,6 +110,16 @@ _BOOL_FIELDS = {
     "memory_enabled",
     "llm_enable_thinking",
     "memory_llm_enable_thinking",
+    "legacy_api_enabled",
+    "background_jobs_enabled",
+}
+_INT_FIELDS = {
+    "session_ttl_hours",
+    "auth_attempt_limit",
+    "auth_attempt_window_seconds",
+    "background_job_max_attempts",
+    "background_job_poll_interval_ms",
+    "background_job_retention_hours",
 }
 _REQUIRED_FIELDS = ("database_url", "llm_provider", "rag_provider", "harness_output_dir")
 
@@ -112,6 +144,8 @@ def get_settings(
         value = values[env_name]
         if field_name in _BOOL_FIELDS:
             field_values[field_name] = _parse_bool(value, env_name)
+        elif field_name in _INT_FIELDS:
+            field_values[field_name] = _parse_positive_int(value, env_name)
         else:
             field_values[field_name] = value
 
@@ -152,3 +186,13 @@ def _parse_bool(value: str, field_name: str) -> bool:
     if normalized in {"0", "false", "no", "off"}:
         return False
     raise ValueError(f"{field_name} must be a boolean value")
+
+
+def _parse_positive_int(value: str, field_name: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} must be a positive integer") from exc
+    if parsed <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return parsed

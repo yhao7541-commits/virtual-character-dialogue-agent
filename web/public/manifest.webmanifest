@@ -1,0 +1,18 @@
+{
+  "name": "角色回声",
+  "short_name": "角色回声",
+  "description": "创建私人虚拟角色，恢复历史会话，并让每个角色拥有独立记忆。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f8fb",
+  "theme_color": "#071422",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

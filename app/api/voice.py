@@ -86,16 +86,18 @@ async def voice_chat(
             conversation_id=conversation_id,
             message=user_text,
         )
+        resolved_conversation_id = resolve_conversation_id(chat_request)
         chat_response = await orchestrator.chat(
             user_id=chat_request.user_id,
             character_id=chat_request.character_id,
-            conversation_id=resolve_conversation_id(chat_request),
+            conversation_id=resolved_conversation_id,
             message=chat_request.message,
         )
         reply_text = str(chat_response["reply"])
         trace.extend(chat_response.get("trace", []))
         audio_output_path = _synthesize_reply(tts_client, reply_text, voice_id, trace)
         return VoiceChatResponse(
+            conversation_id=resolved_conversation_id,
             user_text=user_text,
             reply_text=reply_text,
             audio_url=_audio_url(audio_output_path),

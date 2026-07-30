@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 
@@ -19,6 +20,9 @@ def project_root(start: str | Path | None = None) -> Path:
 
 
 def data_dir(root: str | Path | None = None) -> Path:
+    configured = os.environ.get("APP_DATA_DIR")
+    if root is None and configured and configured.strip():
+        return Path(configured.strip()).expanduser().resolve()
     base = project_root(root) if root is None else Path(root).resolve()
     return base / "data"
 
@@ -31,5 +35,6 @@ def ensure_data_dirs(root: str | Path | None = None) -> None:
         base / "audio_outputs",
         base / "knowledge",
         base / "memory",
+        base / "conversations",
     ):
         path.mkdir(parents=True, exist_ok=True)
