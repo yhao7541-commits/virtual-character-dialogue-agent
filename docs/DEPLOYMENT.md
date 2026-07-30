@@ -38,6 +38,29 @@ docker run --rm -p 8000:8000 `
 
 后台任务在同一 SQLite 中保存幂等键、状态、尝试次数和错误摘要。服务重启会将未完成的 `running` 任务恢复到队列；达到最大尝试次数后标记为 `failed`，不会无限重试。
 
+每个 HTTP 响应都包含 `X-Request-ID`。服务访问日志只记录请求 ID、方法、路径、状态码和耗时，不记录查询参数、Cookie 或请求体。排查用户报错时应让用户提供该请求 ID，不要索要密码或完整 Cookie。
+
+## 数据备份与恢复
+
+完整备份会同时保存 SQLite 一致性快照、对话、记忆、音色及 `/data` 中的其他用户文件，并在 `manifest.json` 中记录每个文件的 SHA-256。数据库通过 SQLite backup API 生成快照，不直接复制 WAL。由于对话和记忆仍是文件存储，正式备份前应暂停新请求并等待后台任务结束；当前单实例版本不保证跨多个文件的在线事务一致性。
+
+在容器停止接收新流量、`/ready` 中没有 `queued` 或 `running` 任务后，创建并校验备份。输出路径已存在时命令会拒绝覆盖：
+
+```powershell
+docker exec <container> python -m app.product.backup create
+docker exec <container> python -m app.product.backup verify /data/backups/character-echo-YYYYMMDDTHHMMSSZ.zip
+```
+
+备份归档本身包含私人数据，应放入加密存储并设置访问控制与保留期限。`/data/backups` 不会被递归打入下一份备份。
+
+恢复命令只接受不存在或为空的目标目录，不会覆盖正在使用的数据卷：
+
+```powershell
+python -m app.product.backup restore .\character-echo-backup.zip --target .\restored-data
+```
+
+恢复后先在隔离环境运行 `verify`、启动服务并检查 `/ready`，再停止旧实例并显式切换持久化卷。不要直接对运行中的 `/data` 执行恢复。
+
 上线前至少执行：
 
 ```powershell

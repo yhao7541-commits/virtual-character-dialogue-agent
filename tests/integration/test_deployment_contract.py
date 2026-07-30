@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -33,3 +34,59 @@ def test_production_can_disable_legacy_api_and_serve_built_frontend(
     assert client.get("/api/characters").status_code == 404
     assert client.get("/api/v1/auth/me").status_code == 401
     assert client.get("/health").status_code == 200
+
+
+def test_request_id_is_returned_and_access_log_omits_query_secrets(
+    tmp_path: Path,
+    caplog,
+) -> None:
+    settings = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
+        llm_provider="mock",
+        rag_provider="existing",
+    )
+    client = TestClient(
+        create_app(
+            settings=settings,
+            product_store=ProductStore(tmp_path / "app.db"),
+        )
+    )
+
+    with caplog.at_level(logging.INFO, logger="app.access"):
+        response = client.get(
+            "/health?token=must-not-appear",
+            headers={"X-Request-ID": "request_12345678"},
+        )
+
+    assert response.headers["X-Request-ID"] == "request_12345678"
+    access_log = next(
+        record.message
+        for record in caplog.records
+        if "request_completed" in record.message
+    )
+    assert "request_12345678" in access_log
+    assert "GET" in access_log
+    assert "/health" in access_log
+    assert "must-not-appear" not in access_log
+
+
+def test_invalid_request_id_is_replaced(tmp_path: Path) -> None:
+    settings = Settings(
+        app_env="test",
+        database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
+        llm_provider="mock",
+        rag_provider="existing",
+    )
+    client = TestClient(
+        create_app(
+            settings=settings,
+            product_store=ProductStore(tmp_path / "app.db"),
+        )
+    )
+
+    response = client.get("/health", headers={"X-Request-ID": "bad id"})
+
+    assert response.status_code == 200
+    assert response.headers["X-Request-ID"] != "bad id"
+    assert len(response.headers["X-Request-ID"]) >= 16

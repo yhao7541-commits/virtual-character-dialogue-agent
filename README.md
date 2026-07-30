@@ -152,6 +152,16 @@ Harness：
 
 该命令默认执行隔离的离线契约评测，覆盖记忆、RAG、技能路由、角色一致性和安全，不联网也不读取真实用户数据。离线全绿只证明控制流和基础契约成立；真实模型质量、真实知识库召回率和专业内容安全仍需另做在线评测。
 
+运维备份：
+
+```powershell
+python -m app.product.backup create
+python -m app.product.backup verify .\data\backups\<backup>.zip
+python -m app.product.backup restore <backup>.zip --target <empty-data-dir>
+```
+
+备份包含数据库、对话、记忆和音色等私人数据，并带逐文件 SHA-256 校验。恢复只允许写入空目录，详细切换步骤见 `docs/DEPLOYMENT.md`。
+
 ## 部署
 
 Docker、持久化卷、HTTPS 和生产环境变量见 [部署说明](docs/DEPLOYMENT.md)。
