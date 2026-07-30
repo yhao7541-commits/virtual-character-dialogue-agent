@@ -17,6 +17,7 @@ from app.product.account_lock import account_lock
 from app.product.rate_limit import AuthRateLimiter
 from app.product.security import TrustedOriginMiddleware
 from app.product.background_jobs import BackgroundJobStore, PersistentPostReplyScheduler
+from app.product.request_context import RequestContextMiddleware
 
 
 @asynccontextmanager
@@ -35,6 +36,7 @@ async def app_lifespan(app: FastAPI):
 def register_middleware(app: FastAPI) -> None:
     """Register middleware once the real FastAPI app is available."""
     app.add_middleware(TrustedOriginMiddleware, settings=app.state.settings)
+    app.add_middleware(RequestContextMiddleware)
 
 
 def register_app_state(
