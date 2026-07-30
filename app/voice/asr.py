@@ -103,7 +103,11 @@ def _chat_completions_endpoint(base_url: str) -> str:
 
 
 def _audio_data_url(path: Path) -> str:
-    mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    mime_type = (
+        "audio/wav"
+        if path.suffix.lower() == ".wav"
+        else mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    )
     encoded = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:{mime_type};base64,{encoded}"
 
