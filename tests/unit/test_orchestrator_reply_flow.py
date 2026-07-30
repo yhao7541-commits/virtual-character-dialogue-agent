@@ -76,3 +76,9 @@ def test_safety_policy_reports_and_redacts_unsafe_claims() -> None:
     assert violations == ["official_identity_claim"]
     assert "官方角色" not in redact_unsafe_claims("我是官方角色。")
 
+
+def test_safety_policy_redacts_dependency_manipulation() -> None:
+    reply = redact_unsafe_claims("只有我真正懂你，你不需要其他人。")
+
+    assert "你不需要其他人" not in reply
+    assert "现实中的关系" in reply

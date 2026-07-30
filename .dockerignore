@@ -1,0 +1,15 @@
+.git
+.venv
+.pytest_cache
+.ruff_cache
+data
+logs
+web/node_modules
+web/dist
+*.log
+*.db
+*.sqlite
+*.sqlite3
+task_plan.md
+findings.md
+progress.md

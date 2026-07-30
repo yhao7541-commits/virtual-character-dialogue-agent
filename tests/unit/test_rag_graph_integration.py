@@ -169,7 +169,7 @@ def test_orchestrator_skips_rag_safely_without_adapter() -> None:
     assert isinstance(llm_client.calls[0][0], SystemMessage)
     assert "【角色设定】" in llm_client.calls[0][0].content
     assert llm_client.calls[0][-1] == HumanMessage(content="查一下角色资料")
-    assert "rag.search" not in [item["skill"] for item in result["trace"]]
+    assert _trace_status(result["trace"], "rag.search") == "skipped"
 
 
 def test_orchestrator_lets_llm_call_rag_search_tool() -> None:
@@ -201,6 +201,7 @@ def test_orchestrator_lets_llm_call_rag_search_tool() -> None:
 
     assert llm_client.tool_names == [["memory_search", "rag_search"]]
     assert rag_adapter.calls == [
+        {"query": "查一下角色资料", "top_k": 5, "collection": "knowledge_hub"},
         {"query": "云翎角色资料", "top_k": 5, "collection": "knowledge_hub"}
     ]
     assert result["reply"] == "根据资料回复"
@@ -210,7 +211,7 @@ def test_orchestrator_lets_llm_call_rag_search_tool() -> None:
         isinstance(message, ToolMessage) and "云翎来自北境边城" in str(message.content)
         for message in llm_client.calls[-1]
     )
-    assert "rag.route" not in [item["skill"] for item in result["trace"]]
+    assert "rag.route" in [item["skill"] for item in result["trace"]]
     assert _trace_status(result["trace"], "rag.search") == "ok"
 
 

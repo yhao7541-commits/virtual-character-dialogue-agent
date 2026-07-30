@@ -1,17 +1,29 @@
-﻿import { ChangeEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, useEffect, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import { listCharacters } from "../api/characterApi";
-import { sendChatMessage } from "../api/chatApi";
+import {
+  createCharacter,
+  deleteCharacter,
+  listCharacters,
+  updateCharacter,
+} from "../api/characterApi";
+import {
+  deleteConversation,
+  getConversation,
+  listConversations,
+  sendChatMessage,
+} from "../api/chatApi";
 import {
   deleteVoice,
   sendVoiceChat,
   synthesizeVoiceReply,
-  uploadVoiceSamples
+  uploadVoiceSamples,
 } from "../api/voiceApi";
+import { CharacterEditor } from "../components/CharacterEditor";
 import { ChatInput } from "../components/ChatInput";
 import { ChatWindow } from "../components/ChatWindow";
 import { CharacterSelector } from "../components/CharacterSelector";
+import { ConversationList } from "../components/ConversationList";
 import { MemoryPanel } from "../components/MemoryPanel";
 import { RagContextPanel } from "../components/RagContextPanel";
 import { SkillTracePanel } from "../components/SkillTracePanel";
@@ -23,21 +35,35 @@ import {
   getCharacterId,
   selectDefaultCharacter,
   setCharacterId,
-  useCharacterId
+  useCharacterId,
 } from "../stores/characterStore";
 import {
-  getMessages,
+  getMessagesForCharacter,
   resetConversationDebugState,
   setMessages,
+  setMessagesForCharacter,
   setRagChunks,
   useMessages,
-  useRagChunks
+  useRagChunks,
 } from "../stores/chatStore";
 import { clearTrace, setTrace, useTrace } from "../stores/traceStore";
-import type { CharacterSummary, ChatMessage, RagChunk, SkillTraceItem, VoiceProfile } from "../types";
+import type {
+  CharacterInput,
+  CharacterSummary,
+  ChatMessage,
+  ConversationSummary,
+  RagChunk,
+  SkillTraceItem,
+  User,
+  VoiceProfile,
+} from "../types";
 
-const USER_ID = "local_user";
 const VOICE_ENABLED = import.meta.env.VITE_VOICE_ENABLED === "true";
+
+type ChatPageProps = {
+  developerMode: boolean;
+  user: User;
+};
 
 type CharacterWindowState = {
   conversationId?: string;
@@ -53,15 +79,18 @@ type VoicePlaybackState = {
   messageId: string;
 };
 
-export default function ChatPage() {
+export default function ChatPage({ developerMode, user }: ChatPageProps) {
   const messages = useMessages();
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const memoryRefreshTimer = useRef<number | null>(null);
   const [characters, setCharacters] = useState<CharacterSummary[]>([]);
   const selectedCharacterId = useCharacterId();
   const [windowStateByCharacter, setWindowStateByCharacter] = useState<
     Record<string, CharacterWindowState>
   >({});
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [charactersLoading, setCharactersLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [memoryRefreshToken, setMemoryRefreshToken] = useState(0);
@@ -72,7 +101,6 @@ export default function ChatPage() {
 
   useEffect(() => {
     let active = true;
-
     listCharacters()
       .then((loadedCharacters) => {
         if (!active) {
@@ -91,23 +119,64 @@ export default function ChatPage() {
           setCharactersLoading(false);
         }
       });
-
     return () => {
       active = false;
     };
   }, []);
 
   useEffect(() => {
+    if (!characters.some((item) => item.id === selectedCharacterId)) {
+      return;
+    }
+    let active = true;
+    setHistoryLoading(true);
+    setError(null);
+    listConversations(selectedCharacterId)
+      .then(async (items) => {
+        if (!active) {
+          return;
+        }
+        setConversations(items);
+        const rememberedId = windowStateByCharacter[selectedCharacterId]?.conversationId;
+        const targetId = items.some((item) => item.id === rememberedId)
+          ? rememberedId
+          : items[0]?.id;
+        if (targetId) {
+          await loadConversationIntoWindow(
+            selectedCharacterId,
+            targetId,
+            () => active,
+          );
+        } else {
+          setMessagesForCharacter(selectedCharacterId, []);
+          updateWindowState(selectedCharacterId, { conversationId: undefined });
+          resetConversationDebugState();
+        }
+      })
+      .catch((caught) => {
+        if (active) {
+          setError(caught instanceof Error ? caught.message : "会话历史加载失败");
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setHistoryLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [characters, selectedCharacterId]);
+
+  useEffect(() => {
     return () => {
       audioRef.current?.pause();
       audioRef.current = null;
+      if (memoryRefreshTimer.current !== null) {
+        window.clearTimeout(memoryRefreshTimer.current);
+      }
     };
   }, []);
-
-  function handleSelectCharacter(characterId: string) {
-    setCharacterId(characterId);
-    setError(null);
-  }
 
   function getWindowState(characterId: string): CharacterWindowState {
     return windowStateByCharacter[characterId] ?? createDefaultWindowState();
@@ -122,13 +191,128 @@ export default function ChatPage() {
       [characterId]: {
         ...(current[characterId] ?? createDefaultWindowState()),
         ...update,
-      }
+      },
     }));
   }
 
-  function refreshDebugPanels(nextRagChunks: RagChunk[], nextTrace: SkillTraceItem[]) {
+  async function loadConversationIntoWindow(
+    characterId: string,
+    conversationId: string,
+    isActive: () => boolean = () => true,
+  ) {
+    const detail = await getConversation(conversationId);
+    if (!isActive() || detail.character_id !== characterId) {
+      return;
+    }
+    setMessagesForCharacter(
+      characterId,
+      detail.messages.map((message) => ({
+        id: message.id,
+        role: message.role,
+        content: message.content,
+        createdAt: message.created_at,
+      })),
+    );
+    updateWindowState(characterId, { conversationId });
+    resetConversationDebugState();
+    setMemoryRefreshToken((current) => current + 1);
+  }
+
+  async function refreshConversations(characterId: string) {
+    const items = await listConversations(characterId);
+    if (getCharacterId() === characterId) {
+      setConversations(items);
+    }
+    return items;
+  }
+
+  function handleSelectCharacter(characterId: string) {
+    setCharacterId(characterId);
+    setError(null);
+  }
+
+  function handleNewConversation() {
+    updateWindowState(selectedCharacterId, { conversationId: undefined });
+    setMessages([]);
+    resetConversationDebugState();
+    setError(null);
+  }
+
+  async function handleSelectConversation(conversationId: string) {
+    setHistoryLoading(true);
+    setError(null);
+    try {
+      await loadConversationIntoWindow(selectedCharacterId, conversationId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "会话加载失败");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  async function handleDeleteConversation(conversationId: string) {
+    if (!window.confirm("确定删除这段会话吗？删除后无法恢复。")) {
+      return;
+    }
+    setHistoryLoading(true);
+    setError(null);
+    try {
+      await deleteConversation(conversationId);
+      const items = await refreshConversations(selectedCharacterId);
+      if (windowState.conversationId === conversationId) {
+        if (items[0]) {
+          await loadConversationIntoWindow(selectedCharacterId, items[0].id);
+        } else {
+          handleNewConversation();
+        }
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "会话删除失败");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  async function handleCreateCharacter(payload: CharacterInput) {
+    const created = await createCharacter(payload);
+    setCharacters((current) => [...current, created]);
+    setCharacterId(created.id);
+  }
+
+  async function handleUpdateCharacter(
+    characterId: string,
+    payload: Partial<CharacterInput>,
+  ) {
+    const updated = await updateCharacter(characterId, payload);
+    setCharacters((current) =>
+      current.map((character) => character.id === characterId ? updated : character),
+    );
+  }
+
+  async function handleDeleteCharacter(characterId: string) {
+    await deleteCharacter(characterId);
+    const remaining = characters.filter((character) => character.id !== characterId);
+    setCharacters(remaining);
+    setCharacterId(selectDefaultCharacter(remaining));
+  }
+
+  function refreshDebugPanels(
+    nextRagChunks: RagChunk[],
+    nextTrace: SkillTraceItem[],
+  ) {
     setRagChunks(nextRagChunks);
     setTrace(nextTrace);
+  }
+
+  function scheduleMemoryRefresh() {
+    setMemoryRefreshToken((current) => current + 1);
+    if (memoryRefreshTimer.current !== null) {
+      window.clearTimeout(memoryRefreshTimer.current);
+    }
+    memoryRefreshTimer.current = window.setTimeout(() => {
+      setMemoryRefreshToken((current) => current + 1);
+      memoryRefreshTimer.current = null;
+    }, 1200);
   }
 
   async function handleSend(message: string) {
@@ -140,24 +324,32 @@ export default function ChatPage() {
     setLoading(true);
 
     const userMessage = createMessage("user", message);
-    setMessages([...getMessages(), userMessage]);
+    setMessagesForCharacter(
+      requestCharacterId,
+      [...getMessagesForCharacter(requestCharacterId), userMessage],
+    );
 
     try {
       const response = await sendChatMessage({
-        user_id: USER_ID,
         character_id: requestCharacterId,
         conversation_id: requestWindowState.conversationId,
-        message
+        message,
       });
       updateWindowState(requestCharacterId, {
-        conversationId:
-          requestWindowState.conversationId ?? userMessage.id.replace("msg_", "conversation_")
+        conversationId: response.conversation_id,
       });
-      refreshDebugPanels(response.rag_chunks, response.trace);
-      if (hasMemoryUpdates(response.memory_updates)) {
-        setMemoryRefreshToken((current) => current + 1);
+      if (getCharacterId() === requestCharacterId) {
+        refreshDebugPanels(response.rag_chunks, response.trace);
       }
-      setMessages([...getMessages(), createMessage("assistant", response.reply)]);
+      setMessagesForCharacter(
+        requestCharacterId,
+        [
+          ...getMessagesForCharacter(requestCharacterId),
+          createMessage("assistant", response.reply),
+        ],
+      );
+      await refreshConversations(requestCharacterId);
+      scheduleMemoryRefresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "消息发送失败");
       throw caught;
@@ -173,26 +365,29 @@ export default function ChatPage() {
     setRagChunks([]);
     clearTrace();
     setLoading(true);
-
     try {
       const response = await sendVoiceChat({
-        user_id: USER_ID,
+        user_id: user.id,
         character_id: requestCharacterId,
         conversation_id: requestWindowState.conversationId,
         voice_id: requestWindowState.selectedVoiceId || undefined,
-        audioFile
+        audioFile,
       });
       const userMessage = createMessage("user", response.user_text);
       updateWindowState(requestCharacterId, {
-        conversationId:
-          requestWindowState.conversationId ?? userMessage.id.replace("msg_", "conversation_")
+        conversationId: response.conversation_id,
       });
       refreshDebugPanels([], response.trace);
-      setMessages([
-        ...getMessages(),
-        userMessage,
-        createMessage("assistant", response.reply_text)
-      ]);
+      setMessagesForCharacter(
+        requestCharacterId,
+        [
+          ...getMessagesForCharacter(requestCharacterId),
+          userMessage,
+          createMessage("assistant", response.reply_text),
+        ],
+      );
+      await refreshConversations(requestCharacterId);
+      scheduleMemoryRefresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "语音对话失败");
       throw caught;
@@ -202,10 +397,9 @@ export default function ChatPage() {
   }
 
   async function handlePlayAssistantMessage(message: ChatMessage) {
-    const requestCharacterId = selectedCharacterId;
-    const requestWindowState = getWindowState(requestCharacterId);
+    const requestWindowState = getWindowState(selectedCharacterId);
     const playbackContext = {
-      selectedVoiceId: requestWindowState.selectedVoiceId
+      selectedVoiceId: requestWindowState.selectedVoiceId,
     };
     setError(null);
     audioRef.current?.pause();
@@ -214,13 +408,12 @@ export default function ChatPage() {
       currentTime: 0,
       duration: 0,
       loading: true,
-      messageId: message.id
+      messageId: message.id,
     });
-
     try {
       const response = await synthesizeVoiceReply({
         text: message.content,
-        voice_id: playbackContext.selectedVoiceId || undefined
+        voice_id: playbackContext.selectedVoiceId || undefined,
       });
       refreshDebugPanels(ragChunks, response.trace);
       await playAudioUrl(response.audio_url, message.id, audioRef, setVoicePlayback);
@@ -238,24 +431,23 @@ export default function ChatPage() {
     if (files.length === 0) {
       return;
     }
-
     setError(null);
     setLoading(true);
     try {
       const voice = await uploadVoiceSamples({
-        user_id: USER_ID,
+        user_id: user.id,
         files,
         consent: {
           authorized: requestWindowState.voiceConsentChecked,
           speaker: "self",
           description: "本地授权录制音色",
           display_name: `本地音色 ${requestWindowState.voices.length + 1}`,
-          ai_synthesis_acknowledged: true
-        }
+          ai_synthesis_acknowledged: true,
+        },
       });
       updateWindowState(requestCharacterId, {
         selectedVoiceId: voice.id,
-        voices: [...requestWindowState.voices, voice]
+        voices: [...requestWindowState.voices, voice],
       });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "音色样本上传失败");
@@ -265,16 +457,17 @@ export default function ChatPage() {
   }
 
   async function handleDeleteVoice(voiceId: string) {
-    const requestCharacterId = selectedCharacterId;
-    const requestWindowState = getWindowState(requestCharacterId);
+    const requestWindowState = getWindowState(selectedCharacterId);
     setError(null);
     setLoading(true);
     try {
       await deleteVoice(voiceId);
-      updateWindowState(requestCharacterId, {
+      updateWindowState(selectedCharacterId, {
         selectedVoiceId:
-          requestWindowState.selectedVoiceId === voiceId ? "" : requestWindowState.selectedVoiceId,
-        voices: requestWindowState.voices.filter((voice) => voice.id !== voiceId)
+          requestWindowState.selectedVoiceId === voiceId
+            ? ""
+            : requestWindowState.selectedVoiceId,
+        voices: requestWindowState.voices.filter((voice) => voice.id !== voiceId),
       });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "音色删除失败");
@@ -297,13 +490,23 @@ export default function ChatPage() {
             <span />
           </div>
           <div>
-            <h1>本地角色语音助手</h1>
-            <p>{selectedCharacter ? `${selectedCharacter.name} · 本地语音角色` : "正在加载角色"}</p>
+            <h1>角色回声</h1>
+            <p>
+              {selectedCharacter
+                ? `${selectedCharacter.name} · ${
+                    selectedCharacter.is_builtin ? "系统角色" : "私人角色"
+                  }`
+                : "正在加载角色"}
+            </p>
           </div>
+        </div>
+        <div className="privacy-status">
+          <span aria-hidden="true" />
+          会话与记忆仅当前账号可见
         </div>
       </header>
 
-      <div className="workspace-shell">
+      <div className={`workspace-shell ${developerMode ? "developer-layout" : ""}`}>
         <aside className="role-column">
           <CharacterSelector
             characters={characters}
@@ -311,10 +514,20 @@ export default function ChatPage() {
             onSelect={handleSelectCharacter}
             selectedId={selectedCharacterId}
           />
-          <MemoryPanel
-            characterId={selectedCharacterId}
-            refreshToken={memoryRefreshToken}
-            userId={USER_ID}
+          <CharacterEditor
+            character={selectedCharacter}
+            disabled={charactersLoading || loading}
+            onCreate={handleCreateCharacter}
+            onDelete={handleDeleteCharacter}
+            onUpdate={handleUpdateCharacter}
+          />
+          <ConversationList
+            activeId={windowState.conversationId}
+            conversations={conversations}
+            loading={historyLoading}
+            onCreate={handleNewConversation}
+            onDelete={(conversationId) => void handleDeleteConversation(conversationId)}
+            onSelect={(conversationId) => void handleSelectConversation(conversationId)}
           />
           {VOICE_ENABLED ? (
             <section className="voice-library" aria-label="本地音色">
@@ -331,12 +544,16 @@ export default function ChatPage() {
                 checked={windowState.voiceConsentChecked}
                 disabled={loading}
                 onChange={(checked) =>
-                  updateWindowState(selectedCharacterId, { voiceConsentChecked: checked })
+                  updateWindowState(selectedCharacterId, {
+                    voiceConsentChecked: checked,
+                  })
                 }
               />
               <label
                 className={`voice-sample-upload ${
-                  !windowState.voiceConsentChecked || loading ? "voice-sample-upload-disabled" : ""
+                  !windowState.voiceConsentChecked || loading
+                    ? "voice-sample-upload-disabled"
+                    : ""
                 }`}
               >
                 上传音色样本
@@ -351,17 +568,20 @@ export default function ChatPage() {
             </section>
           ) : null}
         </aside>
+
         <div className="chat-shell">
           <ChatWindow
-            characterDescription={selectedCharacter?.welcome_description ?? selectedCharacter?.profile}
+            characterDescription={
+              selectedCharacter?.welcome_description ?? selectedCharacter?.profile
+            }
             characterName={selectedCharacter?.name}
-            loading={loading}
+            loading={loading || historyLoading}
             messages={messages}
             onQuickPrompt={handleSend}
             onPlayAssistantMessage={handlePlayAssistantMessage}
             voicePlayback={voicePlayback}
           />
-          {error ? <div className="error-banner">{error}</div> : null}
+          {error ? <div className="error-banner" role="alert">{error}</div> : null}
           <div className="composer-panel">
             {VOICE_ENABLED ? (
               <VoiceRecorder
@@ -369,12 +589,27 @@ export default function ChatPage() {
                 onAudioSubmit={handleVoiceSubmit}
               />
             ) : null}
-            <ChatInput disabled={loading || charactersLoading} onSend={handleSend} />
+            <ChatInput
+              disabled={loading || historyLoading || charactersLoading}
+              onSend={handleSend}
+            />
+            <p className="composer-note">
+              AI 可能出错；重要信息请自行核实。记忆会在回复后于后台更新。
+            </p>
           </div>
         </div>
-        <aside className="debug-column">
-          <RagContextPanel chunks={ragChunks} />
-          <SkillTracePanel trace={trace} />
+
+        <aside className="insight-column">
+          <MemoryPanel
+            characterId={selectedCharacterId}
+            refreshToken={memoryRefreshToken}
+          />
+          {developerMode ? (
+            <>
+              <RagContextPanel chunks={ragChunks} />
+              <SkillTracePanel trace={trace} />
+            </>
+          ) : null}
         </aside>
       </div>
     </main>
@@ -385,7 +620,7 @@ function createDefaultWindowState(): CharacterWindowState {
   return {
     selectedVoiceId: "",
     voiceConsentChecked: false,
-    voices: []
+    voices: [],
   };
 }
 
@@ -394,16 +629,8 @@ function createMessage(role: "user" | "assistant", content: string): ChatMessage
     id: `msg_${crypto.randomUUID()}`,
     role,
     content,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(),
   };
-}
-
-function hasMemoryUpdates(memoryUpdates: Record<string, unknown>): boolean {
-  return hasNonEmptyArray(memoryUpdates.saved) || hasNonEmptyArray(memoryUpdates.skipped);
-}
-
-function hasNonEmptyArray(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0;
 }
 
 async function playAudioUrl(
@@ -423,7 +650,7 @@ async function playAudioUrl(
       currentTime: audio.currentTime,
       duration: audio.duration,
       loading: false,
-      messageId
+      messageId,
     });
   };
 

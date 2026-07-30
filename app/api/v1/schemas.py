@@ -1,0 +1,91 @@
+"""Schemas for the authenticated consumer API."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import Field
+
+from app.api.schemas import APIModel, RetrievedChunk, SkillTraceItem
+
+
+class AuthCredentials(APIModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=8, max_length=256)
+
+
+class UserPublic(APIModel):
+    id: str
+    email: str
+    created_at: str
+
+
+class CharacterCreate(APIModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    profile: str = Field(..., min_length=1, max_length=4000)
+    personality: str = Field(..., min_length=1, max_length=4000)
+    speaking_style: str = Field(..., min_length=1, max_length=4000)
+    boundaries: str = Field(..., min_length=1, max_length=4000)
+    welcome_description: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class CharacterUpdate(APIModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    profile: str | None = Field(default=None, min_length=1, max_length=4000)
+    personality: str | None = Field(default=None, min_length=1, max_length=4000)
+    speaking_style: str | None = Field(default=None, min_length=1, max_length=4000)
+    boundaries: str | None = Field(default=None, min_length=1, max_length=4000)
+    welcome_description: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class CharacterPublic(APIModel):
+    id: str
+    name: str
+    profile: str
+    personality: str
+    speaking_style: str
+    boundaries: str
+    welcome_description: str | None = None
+    is_builtin: bool
+    is_editable: bool
+
+
+class ConsumerChatRequest(APIModel):
+    character_id: str = Field(..., min_length=1)
+    conversation_id: str | None = Field(default=None, min_length=1)
+    message: str = Field(..., min_length=1, max_length=12000)
+
+
+class ConsumerChatResponse(APIModel):
+    conversation_id: str
+    reply: str
+    rag_used: bool = False
+    rag_chunks: list[RetrievedChunk] = Field(default_factory=list)
+    memory_updates: dict[str, Any] = Field(default_factory=dict)
+    trace: list[SkillTraceItem] = Field(default_factory=list)
+
+
+class ConversationSummary(APIModel):
+    id: str
+    character_id: str
+    title: str
+    created_at: str
+    updated_at: str
+    message_count: int
+
+
+class ConversationMessage(APIModel):
+    id: str
+    role: str
+    content: str
+    created_at: str
+
+
+class ConversationDetail(ConversationSummary):
+    user_id: str
+    messages: list[ConversationMessage]
+
+
+class MemoryTopicUpdate(APIModel):
+    description: str = Field(..., min_length=1, max_length=4000)
+    content: str = Field(..., min_length=1, max_length=12000)

@@ -13,10 +13,16 @@ from app.agent.nodes import (
     RECENT_HISTORY_TURNS,
     build_prompt_node,
     create_call_llm_node,
+    create_rag_search_node,
+    create_route_rag_node,
     load_context_node,
+    load_memory_context_node,
+    route_after_rag_decision,
+    safety_node,
     _memory_trace_status,
 )
 from app.agent.state import AgentState
+from app.agent.safety_policy import evaluate_user_input
 from app.api.schemas import ChatResponse
 from app.core.config import Settings, get_settings
 from app.llm.embedding_client import BaseEmbeddingClient, create_embedding_client
@@ -59,6 +65,7 @@ class AgentOrchestrator:
         graph: AgentGraph | None = None,
         settings: Settings | None = None,
         background_scheduler: BackgroundTaskScheduler | None = None,
+        character_manager: Any | None = None,
     ) -> None:
         resolved_settings = settings or get_settings()
         self.llm_client = llm_client or create_llm_client(resolved_settings)
@@ -76,24 +83,40 @@ class AgentOrchestrator:
             else rag_adapter
         )
         self.background_scheduler = background_scheduler or AsyncioBackgroundScheduler()
+        self.character_manager = character_manager
         self._post_reply_tasks_enabled = graph is None
         self.graph = graph or build_agent_graph(
             nodes={
                 "load_context": load_context_node,
+                "load_memory": load_memory_context_node,
+                "route_rag": create_route_rag_node(self.llm_client),
+                "rag_search": create_rag_search_node(
+                    self.rag_adapter,
+                    resolved_settings.rag_collection,
+                ),
                 "build_prompt": build_prompt_node,
                 "call_llm": create_call_llm_node(
                     self.llm_client,
                     self.rag_adapter,
                     resolved_settings.rag_collection,
                 ),
+                "safety": safety_node,
             },
             edges=[
                 ("initialize", "load_context"),
-                ("load_context", "build_prompt"),
+                ("load_context", "load_memory"),
+                ("load_memory", "route_rag"),
+                ("rag_search", "build_prompt"),
                 ("build_prompt", "call_llm"),
-                ("call_llm", "finalize"),
+                ("call_llm", "safety"),
+                ("safety", "finalize"),
             ],
-            conditional_edges={},
+            conditional_edges={
+                "route_rag": (
+                    route_after_rag_decision,
+                    {"rag_search": "rag_search", "call_llm": "build_prompt"},
+                )
+            },
         )
 
     async def chat(
@@ -112,9 +135,30 @@ class AgentOrchestrator:
             "message": message,
             "memory_enabled": self.memory_enabled,
             "memory_embedding_client": self.memory_embedding_client,
+            "character_manager": self.character_manager,
         }
 
-        final_state = dict(await self.graph.ainvoke(initial_state))
+        safety_decision = evaluate_user_input(message)
+        if safety_decision is None:
+            final_state = dict(await self.graph.ainvoke(initial_state))
+        else:
+            final_state = {
+                "reply": safety_decision["response"],
+                "rag_used": False,
+                "rag_chunks": [],
+                "memory_updates": {},
+                "trace": [
+                    {
+                        "skill": "safety.input",
+                        "status": "ok",
+                        "latency_ms": 0,
+                        "summary": {
+                            "blocked": True,
+                            "category": safety_decision["category"],
+                        },
+                    }
+                ],
+            }
 
         reply = _required_graph_reply(final_state)
         persistence = _persist_turn(initial_state, reply, final_state)
@@ -125,7 +169,7 @@ class AgentOrchestrator:
             "memory_updates": response["memory_updates"],
         }
         update_message_metadata(conversation_id, persistence["assistant_message_id"], response_metadata)
-        if self._post_reply_tasks_enabled:
+        if self._post_reply_tasks_enabled and safety_decision is None:
             self.background_scheduler.schedule(
                 _run_post_reply_tasks,
                 initial_state,
@@ -136,6 +180,20 @@ class AgentOrchestrator:
                 memory_llm_client=self.memory_llm_client,
             )
         return response
+
+    def run_post_reply_job(self, payload: Mapping[str, Any]) -> None:
+        context = payload.get("context")
+        response_metadata = payload.get("response_metadata")
+        if not isinstance(context, dict) or not isinstance(response_metadata, dict):
+            raise ValueError("Persisted post-reply job has invalid context")
+        _run_post_reply_tasks(
+            context,
+            _required_job_string(payload, "reply"),
+            _required_job_string(payload, "assistant_message_id"),
+            response_metadata,
+            memory_enabled=bool(payload.get("memory_enabled", self.memory_enabled)),
+            memory_llm_client=self.memory_llm_client,
+        )
 
 
 def _persist_turn(
@@ -302,3 +360,10 @@ def _required_graph_reply(final_state: Mapping[str, Any]) -> str:
     if not isinstance(reply, str) or not reply.strip():
         raise ValueError("Agent graph must return a non-empty reply")
     return reply.strip()
+
+
+def _required_job_string(payload: Mapping[str, Any], field_name: str) -> str:
+    value = payload.get(field_name)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Persisted post-reply job requires {field_name}")
+    return value.strip()

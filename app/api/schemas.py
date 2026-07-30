@@ -68,6 +68,7 @@ class HarnessRunResult(APIModel):
 
 
 class VoiceChatResponse(APIModel):
+    conversation_id: str = Field(..., min_length=1)
     user_text: str = Field(..., min_length=1)
     reply_text: str = Field(..., min_length=1)
     audio_url: str = Field(..., min_length=1)

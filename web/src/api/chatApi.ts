@@ -1,31 +1,36 @@
-import type { ChatRequest, ChatResponse } from "../types";
+import type {
+  ChatRequest,
+  ChatResponse,
+  ConversationDetail,
+  ConversationSummary,
+} from "../types";
+import { apiRequest } from "./client";
 
 export async function sendChatMessage(payload: ChatRequest): Promise<ChatResponse> {
-  const response = await fetch("/api/chat", {
+  return apiRequest<ChatResponse>("/api/v1/chat", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(payload)
+    body: JSON.stringify(payload),
   });
-
-  if (!response.ok) {
-    const message = await readErrorMessage(response);
-    throw new Error(message);
-  }
-
-  return response.json() as Promise<ChatResponse>;
 }
 
-async function readErrorMessage(response: Response): Promise<string> {
-  try {
-    const data = (await response.json()) as { detail?: unknown };
-    if (typeof data.detail === "string" && data.detail.trim()) {
-      return data.detail;
-    }
-  } catch {
-    // Fall through to the generic HTTP message.
-  }
+export async function listConversations(
+  characterId?: string,
+): Promise<ConversationSummary[]> {
+  const params = characterId
+    ? `?${new URLSearchParams({ character_id: characterId }).toString()}`
+    : "";
+  return apiRequest<ConversationSummary[]>(`/api/v1/conversations${params}`);
+}
 
-  return `Chat request failed with HTTP ${response.status}`;
+export function getConversation(conversationId: string): Promise<ConversationDetail> {
+  return apiRequest<ConversationDetail>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+  );
+}
+
+export function deleteConversation(conversationId: string): Promise<void> {
+  return apiRequest<void>(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}`,
+    { method: "DELETE" },
+  );
 }

@@ -80,9 +80,12 @@ def test_chat_endpoint_returns_rag_chunks_and_trace_without_schema_change() -> N
     assert payload.rag_used is True
     assert payload.rag_chunks[0].content == "角色资料片段"
     assert [item.skill for item in payload.trace] == [
-        "llm.generate",
+        "memory.search",
+        "rag.route",
         "rag.search",
         "llm.generate",
+        "llm.generate",
+        "safety.check",
     ]
     assert rag_adapter.calls == [
         {"query": "查一下角色资料", "top_k": 5, "collection": "character_lore"}

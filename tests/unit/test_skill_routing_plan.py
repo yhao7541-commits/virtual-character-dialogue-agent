@@ -2,6 +2,7 @@ from app.agent.router import (
     plan_skill_calls,
     should_check_safety,
     should_search_memory,
+    should_use_rag,
     should_write_memory,
 )
 
@@ -31,6 +32,14 @@ def test_skill_routing_predicates_are_conservative() -> None:
     assert should_write_memory("请记住：我希望回答直接、严谨。", "好的") is True
 
 
+def test_world_location_question_routes_to_rag() -> None:
+    assert should_use_rag("北境边城是什么地方？") is True
+
+
+def test_memory_statement_that_mentions_character_does_not_route_to_rag() -> None:
+    assert should_use_rag("请记住：我在做一个本地虚拟角色项目。") is False
+
+
 def test_route_node_stores_plan_on_state() -> None:
     from app.agent.nodes import route_node
 
@@ -43,4 +52,3 @@ def test_route_node_stores_plan_on_state() -> None:
         "safety.check",
     ]
     assert state["route"]["rag"] is True
-

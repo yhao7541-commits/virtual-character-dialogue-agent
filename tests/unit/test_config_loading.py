@@ -38,6 +38,11 @@ def test_get_settings_reads_env_file_and_parses_booleans(tmp_path) -> None:
                 "VOICE_CLONE_PROVIDER=dashscope",
                 "MEMORY_ENABLED=false",
                 "HARNESS_OUTPUT_DIR=harness/reports",
+                "TRUSTED_ORIGINS=https://chat.example.com",
+                "BACKGROUND_JOBS_ENABLED=true",
+                "BACKGROUND_JOB_MAX_ATTEMPTS=4",
+                "BACKGROUND_JOB_POLL_INTERVAL_MS=100",
+                "BACKGROUND_JOB_RETENTION_HOURS=72",
             ]
         ),
         encoding="utf-8",
@@ -75,6 +80,11 @@ def test_get_settings_reads_env_file_and_parses_booleans(tmp_path) -> None:
     assert settings.voice_clone_provider == "dashscope"
     assert settings.memory_enabled is False
     assert settings.harness_output_dir == "harness/reports"
+    assert settings.trusted_origins == "https://chat.example.com"
+    assert settings.background_jobs_enabled is True
+    assert settings.background_job_max_attempts == 4
+    assert settings.background_job_poll_interval_ms == 100
+    assert settings.background_job_retention_hours == 72
 
 
 def test_environment_values_override_env_file(tmp_path) -> None:

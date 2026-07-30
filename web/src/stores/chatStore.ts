@@ -19,9 +19,16 @@ export function setActiveChatCharacter(characterId: string) {
 }
 
 export function setMessages(messages: ChatMessage[]) {
+  setMessagesForCharacter(activeCharacterId, messages);
+}
+
+export function setMessagesForCharacter(
+  characterId: string,
+  messages: ChatMessage[],
+) {
   messagesByCharacter = {
     ...messagesByCharacter,
-    [activeCharacterId]: messages.map(cloneMessage)
+    [safeCharacterId(characterId)]: messages.map(cloneMessage)
   };
   emit();
 }
