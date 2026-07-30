@@ -90,3 +90,22 @@ def test_invalid_request_id_is_replaced(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.headers["X-Request-ID"] != "bad id"
     assert len(response.headers["X-Request-ID"]) >= 16
+
+
+def test_github_actions_release_gate_contract() -> None:
+    workflow_path = Path(".github/workflows/ci.yml")
+    assert workflow_path.is_file()
+    workflow = workflow_path.read_text(encoding="utf-8")
+
+    for expected in (
+        "pull_request:",
+        "python -m pytest -q",
+        "python -m ruff check app tests",
+        "python -m harness.runners.run_all",
+        "npm run build --prefix web",
+        "docker build",
+    ):
+        assert expected in workflow
+
+    ruff_config = Path("pyproject.toml").read_text(encoding="utf-8")
+    assert 'select = ["E4", "E7", "E9", "F"]' in ruff_config

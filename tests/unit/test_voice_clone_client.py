@@ -83,6 +83,10 @@ def test_voice_clone_client_records_dashscope_provider_metadata(
     monkeypatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "app.voice.voice_clone.mimetypes.guess_type",
+        lambda _name: ("audio/x-wav", None),
+    )
     sample = tmp_path / "sample.wav"
     sample.write_bytes(b"RIFFsample")
     http_client = RecordingHTTPClient(
