@@ -3,13 +3,14 @@ import { useEffect, useState } from "react";
 import { getCurrentUser, logout } from "./api/authApi";
 import ChatPage from "./pages/ChatPage";
 import AuthPage from "./pages/AuthPage";
+import AccountPage from "./pages/AccountPage";
 import HarnessPage from "./pages/HarnessPage";
 import type { User } from "./types";
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
-  const [view, setView] = useState<"chat" | "harness">("chat");
+  const [view, setView] = useState<"chat" | "account" | "harness">("chat");
   const [developerMode, setDeveloperMode] = useState(
     () => window.localStorage.getItem("developerMode") === "true",
   );
@@ -81,6 +82,13 @@ export default function App() {
           >
             对话
           </button>
+          <button
+            className={view === "account" ? "active" : ""}
+            onClick={() => setView("account")}
+            type="button"
+          >
+            账户
+          </button>
           {developerMode ? (
             <button
               className={view === "harness" ? "active" : ""}
@@ -108,6 +116,14 @@ export default function App() {
       </nav>
       {view === "chat" ? (
         <ChatPage developerMode={developerMode} user={user} />
+      ) : view === "account" ? (
+        <AccountPage
+          onAccountDeleted={() => {
+            setUser(null);
+            setView("chat");
+          }}
+          user={user}
+        />
       ) : (
         <HarnessPage />
       )}

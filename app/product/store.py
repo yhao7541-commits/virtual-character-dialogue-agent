@@ -139,6 +139,48 @@ class ProductStore:
                 (_token_hash(token),),
             )
 
+    def user_exists(self, user_id: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+        return row is not None
+
+    def verify_user_password(self, user_id: str, password: str) -> bool:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT password_hash FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+        return row is not None and verify_password(password, row["password_hash"])
+
+    def change_password(
+        self,
+        user_id: str,
+        current_password: str,
+        new_password: str,
+    ) -> bool:
+        new_password_hash = hash_password(new_password)
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT password_hash FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if row is None or not verify_password(current_password, row["password_hash"]):
+                return False
+            connection.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (new_password_hash, user_id),
+            )
+            connection.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        return True
+
+    def delete_user(self, user_id: str) -> bool:
+        with self._connect() as connection:
+            cursor = connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        return cursor.rowcount > 0
+
     def list_private_characters(self, owner_id: str) -> list[dict[str, Any]]:
         with self._connect() as connection:
             rows = connection.execute(

@@ -13,6 +13,7 @@ from app.agent.orchestrator import AgentOrchestrator
 from app.characters.character_manager import CharacterManager
 from app.core.config import Settings, get_settings
 from app.product.store import ProductStore
+from app.product.account_lock import account_lock
 from app.product.rate_limit import AuthRateLimiter
 from app.product.security import TrustedOriginMiddleware
 from app.product.background_jobs import BackgroundJobStore, PersistentPostReplyScheduler
@@ -79,7 +80,16 @@ def register_app_state(
             character_manager=resolved_character_manager,
             background_scheduler=worker,
         )
-        worker.set_handler(resolved_orchestrator.run_post_reply_job)
+        def run_post_reply_for_active_user(payload: dict[str, Any]) -> None:
+            context = payload.get("context")
+            user_id = context.get("user_id") if isinstance(context, dict) else None
+            if not isinstance(user_id, str):
+                raise ValueError("Post-reply job is missing user_id")
+            with account_lock(user_id):
+                if resolved_product_store.user_exists(user_id):
+                    resolved_orchestrator.run_post_reply_job(payload)
+
+        worker.set_handler(run_post_reply_for_active_user)
         app.state.orchestrator = resolved_orchestrator
         app.state.background_worker = worker
     else:

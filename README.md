@@ -119,6 +119,10 @@ POST /api/v1/auth/login
 POST /api/v1/auth/logout
 GET  /api/v1/auth/me
 
+POST   /api/v1/account/password
+GET    /api/v1/account/export
+DELETE /api/v1/account
+
 GET/POST          /api/v1/characters
 GET/PATCH/DELETE  /api/v1/characters/{id}
 POST              /api/v1/chat
@@ -127,6 +131,8 @@ GET/DELETE        /api/v1/conversations/{id}
 GET               /api/v1/memory
 GET/PATCH/DELETE  /api/v1/memory/topics/{path}
 ```
+
+修改密码会撤销该账户的其他登录会话；数据导出和账户删除始终使用服务端 Cookie 身份，不接受客户端传入用户 ID。删除账户会一并清理私有角色、对话、记忆和待处理后台任务。
 
 旧 `/api` 仅用于本地开发兼容。生产环境必须设置 `LEGACY_API_ENABLED=false`，防止绕过 Cookie 身份边界。
 

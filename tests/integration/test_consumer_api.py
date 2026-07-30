@@ -386,3 +386,141 @@ def test_authentication_failures_are_rate_limited(tmp_path: Path, monkeypatch) -
     )
     assert limited.status_code == 429
     assert int(limited.headers["Retry-After"]) > 0
+
+
+def test_password_change_revokes_other_sessions(tmp_path: Path, monkeypatch) -> None:
+    owner = _client(tmp_path, monkeypatch)
+    _register(owner, "secure@example.com")
+    second_session = _client(tmp_path, monkeypatch)
+    assert (
+        second_session.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "secure@example.com",
+                "password": "correct-horse-123",
+            },
+        ).status_code
+        == 200
+    )
+
+    wrong = owner.post(
+        "/api/v1/account/password",
+        json={
+            "current_password": "wrong-password",
+            "new_password": "new-correct-horse-456",
+        },
+    )
+    assert wrong.status_code == 401
+
+    changed = owner.post(
+        "/api/v1/account/password",
+        json={
+            "current_password": "correct-horse-123",
+            "new_password": "new-correct-horse-456",
+        },
+    )
+    assert changed.status_code == 204
+    assert owner.get("/api/v1/auth/me").status_code == 200
+    assert second_session.get("/api/v1/auth/me").status_code == 401
+
+    owner.post("/api/v1/auth/logout")
+    old_login = owner.post(
+        "/api/v1/auth/login",
+        json={"email": "secure@example.com", "password": "correct-horse-123"},
+    )
+    assert old_login.status_code == 401
+    new_login = owner.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "secure@example.com",
+            "password": "new-correct-horse-456",
+        },
+    )
+    assert new_login.status_code == 200
+
+
+def test_account_export_contains_only_current_user_data(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    owner = _client(tmp_path, monkeypatch)
+    user = _register(owner, "export@example.com")
+    chat = owner.post(
+        "/api/v1/chat",
+        json={"character_id": "character_001", "message": "export this message"},
+    )
+    assert chat.status_code == 200
+    ensure_memory_layout(user["id"], "character_001")
+
+    stranger = _client(tmp_path, monkeypatch)
+    _register(stranger, "stranger-export@example.com")
+    stranger_chat = stranger.post(
+        "/api/v1/chat",
+        json={"character_id": "character_001", "message": "private stranger data"},
+    )
+    assert stranger_chat.status_code == 200
+
+    exported = owner.get("/api/v1/account/export")
+    assert exported.status_code == 200
+    assert "attachment" in exported.headers["content-disposition"]
+    payload = exported.json()
+    assert payload["user"]["email"] == "export@example.com"
+    assert payload["exported_at"]
+    assert payload["conversations"][0]["conversation_id"] == chat.json()["conversation_id"]
+    assert "private stranger data" not in exported.text
+    assert payload["memory"]["character_001"]["memory_index"].startswith("# Memory Index")
+
+
+def test_account_deletion_removes_login_conversations_memory_and_characters(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    client = _client(tmp_path, monkeypatch)
+    user = _register(client, "delete@example.com")
+    created = client.post(
+        "/api/v1/characters",
+        json={
+            "name": "Private guide",
+            "profile": "A private character.",
+            "personality": "Calm and direct.",
+            "speaking_style": "Concise.",
+            "boundaries": "No unsafe advice.",
+        },
+    )
+    assert created.status_code == 201
+    chat = client.post(
+        "/api/v1/chat",
+        json={"character_id": created.json()["id"], "message": "delete me"},
+    )
+    assert chat.status_code == 200
+    ensure_memory_layout(user["id"], created.json()["id"])
+    conversation_path = (
+        tmp_path
+        / "data"
+        / "conversations"
+        / f"{chat.json()['conversation_id']}.json"
+    )
+    user_memory_root = tmp_path / "data" / "memory" / user["id"]
+
+    wrong = client.request(
+        "DELETE",
+        "/api/v1/account",
+        json={"password": "wrong-password"},
+    )
+    assert wrong.status_code == 401
+    assert client.get("/api/v1/auth/me").status_code == 200
+
+    deleted = client.request(
+        "DELETE",
+        "/api/v1/account",
+        json={"password": "correct-horse-123"},
+    )
+    assert deleted.status_code == 204
+    assert client.get("/api/v1/auth/me").status_code == 401
+    assert not conversation_path.exists()
+    assert not user_memory_root.exists()
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "delete@example.com", "password": "correct-horse-123"},
+    )
+    assert login.status_code == 401

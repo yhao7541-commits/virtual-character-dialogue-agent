@@ -9,7 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from app.core.paths import data_dir
-from app.memory.file_store import ensure_memory_layout, list_topic_files, memory_root
+from app.memory.file_store import (
+    ensure_memory_layout,
+    list_topic_files,
+    memory_root,
+    user_memory_root,
+)
 from app.memory.frontmatter import (
     format_frontmatter,
     parse_frontmatter,
@@ -174,6 +179,20 @@ def update_memory_topic(
 
 def delete_character_memory(user_id: str, character_id: str) -> bool:
     root = memory_root(user_id, character_id)
+    if not root.exists():
+        return False
+    resolved_root = root.resolve()
+    resolved_memory_base = (data_dir() / "memory").resolve()
+    try:
+        resolved_root.relative_to(resolved_memory_base)
+    except ValueError as exc:
+        raise ValueError("Memory path must stay within the configured memory directory") from exc
+    shutil.rmtree(resolved_root)
+    return True
+
+
+def delete_user_memory(user_id: str) -> bool:
+    root = user_memory_root(user_id)
     if not root.exists():
         return False
     resolved_root = root.resolve()
