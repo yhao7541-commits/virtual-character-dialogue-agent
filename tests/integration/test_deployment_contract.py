@@ -49,3 +49,6 @@ def test_github_actions_release_gate_contract() -> None:
         "docker build",
     ):
         assert expected in workflow
+
+    ruff_config = Path("pyproject.toml").read_text(encoding="utf-8")
+    assert 'select = ["E4", "E7", "E9", "F"]' in ruff_config
