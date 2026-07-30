@@ -192,6 +192,27 @@ class BackgroundJobStore:
             )
         return cursor.rowcount
 
+    def delete_for_user(self, user_id: str) -> int:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id, payload_json FROM background_jobs"
+            ).fetchall()
+            job_ids = []
+            for row in rows:
+                try:
+                    payload = json.loads(row["payload_json"])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                context = payload.get("context") if isinstance(payload, dict) else None
+                if isinstance(context, dict) and context.get("user_id") == user_id:
+                    job_ids.append(str(row["id"]))
+            for job_id in job_ids:
+                connection.execute(
+                    "DELETE FROM background_jobs WHERE id = ?",
+                    (job_id,),
+                )
+        return len(job_ids)
+
     def _connect(self) -> sqlite3.Connection:
         self._ensure_schema()
         connection = sqlite3.connect(self.database_path, timeout=10)

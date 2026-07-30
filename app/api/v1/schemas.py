@@ -20,6 +20,15 @@ class UserPublic(APIModel):
     created_at: str
 
 
+class PasswordChange(APIModel):
+    current_password: str = Field(..., min_length=8, max_length=256)
+    new_password: str = Field(..., min_length=8, max_length=256)
+
+
+class AccountDelete(APIModel):
+    password: str = Field(..., min_length=8, max_length=256)
+
+
 class CharacterCreate(APIModel):
     name: str = Field(..., min_length=1, max_length=80)
     profile: str = Field(..., min_length=1, max_length=4000)

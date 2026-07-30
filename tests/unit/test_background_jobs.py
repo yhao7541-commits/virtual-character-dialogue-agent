@@ -114,6 +114,26 @@ def test_background_job_cleanup_only_removes_finished_work(tmp_path: Path) -> No
     assert store.get(queued_id) is not None
 
 
+def test_background_job_user_cleanup_preserves_other_users(tmp_path: Path) -> None:
+    store = BackgroundJobStore(tmp_path / "jobs.db")
+    target_id = store.enqueue(
+        kind="post_reply",
+        payload={"context": {"user_id": "user_target"}},
+        idempotency_key="post_reply:target",
+        max_attempts=1,
+    )
+    other_id = store.enqueue(
+        kind="post_reply",
+        payload={"context": {"user_id": "user_other"}},
+        idempotency_key="post_reply:other",
+        max_attempts=1,
+    )
+
+    assert store.delete_for_user("user_target") == 1
+    assert store.get(target_id) is None
+    assert store.get(other_id) is not None
+
+
 def test_persistent_scheduler_executes_serialized_post_reply_job(tmp_path: Path) -> None:
     store = BackgroundJobStore(tmp_path / "jobs.db")
     scheduler = PersistentPostReplyScheduler(

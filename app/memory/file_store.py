@@ -15,7 +15,11 @@ MEMORY_INDEX_TEMPLATE = """# Memory Index
 
 
 def memory_root(user_id: str, character_id: str) -> Path:
-    return data_dir() / "memory" / _safe_segment(user_id) / _safe_segment(character_id)
+    return user_memory_root(user_id) / _safe_segment(character_id)
+
+
+def user_memory_root(user_id: str) -> Path:
+    return data_dir() / "memory" / _safe_segment(user_id)
 
 
 def ensure_memory_layout(user_id: str, character_id: str) -> None:

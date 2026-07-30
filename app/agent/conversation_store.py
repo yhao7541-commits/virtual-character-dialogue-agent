@@ -193,6 +193,15 @@ def delete_character_conversations(user_id: str, character_id: str) -> int:
     return deleted_count
 
 
+def delete_user_conversations(user_id: str) -> int:
+    deleted_count = 0
+    for conversation in list_conversations(user_id):
+        conversation_id = conversation.get("conversation_id")
+        if isinstance(conversation_id, str) and delete_conversation(conversation_id, user_id):
+            deleted_count += 1
+    return deleted_count
+
+
 def _conversation_path(conversation_id: str) -> Path:
     return data_dir() / "conversations" / f"{_safe_id(conversation_id)}.json"
 
