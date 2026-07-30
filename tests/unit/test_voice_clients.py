@@ -65,7 +65,11 @@ def test_disabled_voice_uses_mock_tts_client_and_writes_local_placeholder(
     assert audio_path.read_bytes().startswith(b"RIFF")
 
 
-def test_dashscope_asr_client_posts_base64_audio(tmp_path: Path) -> None:
+def test_dashscope_asr_client_posts_base64_audio(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.voice.asr.mimetypes.guess_type",
+        lambda _name: ("audio/x-wav", None),
+    )
     audio = tmp_path / "hello.wav"
     audio.write_bytes(b"RIFFsample")
     http_client = RecordingVoiceHTTPClient(
