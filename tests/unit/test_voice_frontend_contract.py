@@ -5,6 +5,7 @@ CHAT_PAGE = Path("web/src/pages/ChatPage.tsx")
 CHAT_WINDOW = Path("web/src/components/ChatWindow.tsx")
 MESSAGE_BUBBLE = Path("web/src/components/MessageBubble.tsx")
 VOICE_API = Path("web/src/api/voiceApi.ts")
+VOICE_TYPES = Path("web/src/types.ts")
 
 
 def test_voice_upload_is_session_scoped_and_auto_selects_clone() -> None:
@@ -53,6 +54,23 @@ def test_voice_tts_api_sends_current_voice_id() -> None:
     assert "cancelVoiceSynthesis" in source
     assert '"/api/v1/voice/tts-jobs"' in source
     assert 'method: "DELETE"' in source
+
+
+def test_voice_input_and_profiles_use_authenticated_consumer_routes() -> None:
+    source = VOICE_API.read_text(encoding="utf-8")
+    types = VOICE_TYPES.read_text(encoding="utf-8")
+
+    assert '"/api/v1/voice/chat"' in source
+    assert '"/api/v1/voice/profiles"' in source
+    assert "/api/voice-chat" not in source
+    assert "/api/voices" not in source
+    assert 'form.append("user_id"' not in source
+    assert "user_id: string;" not in types.split("export type VoiceChatRequest", 1)[1].split(
+        "};", 1
+    )[0]
+    assert "user_id: string;" not in types.split(
+        "export type VoiceSampleUploadRequest", 1
+    )[1].split("};", 1)[0]
 
 
 def test_chat_page_can_cancel_generation_and_toggle_existing_audio() -> None:
