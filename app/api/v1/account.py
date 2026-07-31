@@ -21,6 +21,7 @@ from app.memory.file_store import user_memory_root
 from app.memory.memory_manager import delete_user_memory, list_memories
 from app.product.account_lock import account_lock
 from app.product.store import ProductStore
+from app.voice.voice_clone import VoiceCloneClient
 
 router = APIRouter(prefix="/account", tags=["account"])
 
@@ -86,6 +87,11 @@ def delete_account(
         worker = getattr(request.app.state, "background_worker", None)
         if worker is not None:
             worker.store.delete_for_user(user_id)
+        request.app.state.tts_job_manager.delete_for_user(user_id)
+        voice_clone_client = getattr(request.app.state, "voice_clone_client", None)
+        if voice_clone_client is None:
+            voice_clone_client = VoiceCloneClient(settings=settings)
+        voice_clone_client.delete_voices_for_user(user_id)
         delete_user_conversations(user_id)
         delete_user_memory(user_id)
         if not store.delete_user(user_id):

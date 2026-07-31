@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app.agent.orchestrator import AgentOrchestrator
 from app.characters.character_manager import CharacterManager
 from app.core.config import Settings, get_settings
+from app.core.paths import data_dir
 from app.product.store import ProductStore
 from app.product.account_lock import account_lock
 from app.product.rate_limit import AuthRateLimiter
@@ -23,6 +24,7 @@ from app.voice.tts_jobs import TTSJobManager
 
 @asynccontextmanager
 async def app_lifespan(app: FastAPI):
+    app.state.tts_job_manager.remove_orphaned_audio(data_dir() / "audio_outputs")
     app.state.product_store.delete_expired_sessions()
     worker = getattr(app.state, "background_worker", None)
     if worker is not None:

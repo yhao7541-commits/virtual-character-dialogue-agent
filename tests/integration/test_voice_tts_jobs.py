@@ -129,3 +129,40 @@ def test_tts_jobs_are_isolated_by_authenticated_user(tmp_path: Path) -> None:
         assert other.get(f"/api/v1/voice/tts-jobs/{job_id}").status_code == 404
         assert other.delete(f"/api/v1/voice/tts-jobs/{job_id}").status_code == 404
         assert owner.delete(f"/api/v1/voice/tts-jobs/{job_id}").status_code == 200
+
+
+def test_account_deletion_removes_completed_tts_audio(tmp_path: Path) -> None:
+    audio_path = tmp_path / "reply.wav"
+    tts_client = ImmediateAsyncTTSClient(audio_path)
+
+    with TestClient(_app(tmp_path, tts_client)) as client:
+        _register(client, "delete-voice@example.com")
+        created = client.post(
+            "/api/v1/voice/tts-jobs",
+            json={"text": "temporary audio"},
+        )
+        _wait_for_status(client, created.json()["job_id"], "completed")
+        assert audio_path.is_file()
+
+        deleted = client.request(
+            "DELETE",
+            "/api/v1/account",
+            json={"password": "correct-horse-123"},
+        )
+
+        assert deleted.status_code == 204
+        assert not audio_path.exists()
+
+
+def test_app_startup_removes_orphaned_tts_audio(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    output_dir = tmp_path / "data" / "audio_outputs"
+    output_dir.mkdir(parents=True)
+    orphan = output_dir / "orphan.wav"
+    orphan.write_bytes(b"RIFForphan")
+
+    with TestClient(_app(tmp_path, ImmediateAsyncTTSClient(tmp_path / "reply.wav"))):
+        assert not orphan.exists()

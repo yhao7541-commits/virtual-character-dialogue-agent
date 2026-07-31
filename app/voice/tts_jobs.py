@@ -72,6 +72,26 @@ class TTSJobManager:
             if job.status in {"queued", "running"}:
                 self.cancel(user_id=job.user_id, job_id=job.id)
 
+    def delete_for_user(self, user_id: str) -> None:
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.user_id == user_id]
+        for job in jobs:
+            if job.status in {"queued", "running"}:
+                self.cancel(user_id=user_id, job_id=job.id)
+            if job.audio_path is not None:
+                job.audio_path.unlink(missing_ok=True)
+        with self._lock:
+            for job in jobs:
+                self._jobs.pop(job.id, None)
+
+    @staticmethod
+    def remove_orphaned_audio(output_dir: Path) -> None:
+        if not output_dir.is_dir():
+            return
+        for path in output_dir.iterdir():
+            if path.is_file():
+                path.unlink()
+
     async def _run(
         self,
         job: TTSJob,

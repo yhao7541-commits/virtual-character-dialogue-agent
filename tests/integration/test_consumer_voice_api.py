@@ -213,3 +213,36 @@ def test_voice_profiles_are_private_and_hide_storage_details(tmp_path: Path) -> 
             == 204
         )
         assert owner.get("/api/v1/voice/profiles").json() == []
+
+
+def test_account_deletion_removes_owned_voice_profiles(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    with TestClient(app) as client:
+        user = _register(client, "delete-profile@example.com")
+        created = client.post(
+            "/api/v1/voice/profiles",
+            data={
+                "consent": json.dumps(
+                    {
+                        "authorized": True,
+                        "speaker": "self",
+                        "description": "my own recorded voice",
+                        "ai_synthesis_acknowledged": True,
+                    }
+                ),
+            },
+            files={"files": ("sample.wav", b"RIFFsample", "audio/wav")},
+        )
+        assert created.status_code == 201
+        user_voice_dir = tmp_path / "voices" / user["id"]
+        assert user_voice_dir.is_dir()
+
+        deleted = client.request(
+            "DELETE",
+            "/api/v1/account",
+            json={"password": "correct-horse-123"},
+        )
+
+        assert deleted.status_code == 204
+        assert not user_voice_dir.exists()
