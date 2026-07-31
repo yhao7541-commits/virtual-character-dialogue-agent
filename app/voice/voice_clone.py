@@ -119,6 +119,11 @@ class VoiceCloneClient:
         shutil.rmtree(voice_dir)
         return True
 
+    def delete_voices_for_user(self, user_id: str) -> None:
+        user_dir = self.voices_dir / _safe_segment(user_id)
+        if user_dir.is_dir():
+            shutil.rmtree(user_dir)
+
     def _create_provider_voice(
         self,
         voice_dir: Path,
