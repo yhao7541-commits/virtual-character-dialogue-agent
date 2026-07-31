@@ -52,6 +52,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefix web
       - name: Build
+        env:
+          VITE_VOICE_ENABLED: "true"
         run: npm run build --prefix web
 
   container:
@@ -61,4 +63,4 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Build image
-        run: docker build --tag character-echo:ci .
+        run: docker build --build-arg VITE_VOICE_ENABLED=true --tag character-echo:ci .
