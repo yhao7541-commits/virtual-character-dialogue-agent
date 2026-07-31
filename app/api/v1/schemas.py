@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -98,3 +98,16 @@ class ConversationDetail(ConversationSummary):
 class MemoryTopicUpdate(APIModel):
     description: str = Field(..., min_length=1, max_length=4000)
     content: str = Field(..., min_length=1, max_length=12000)
+
+
+class VoiceTTSJobCreate(APIModel):
+    text: str = Field(..., min_length=1, max_length=12000)
+    voice_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class VoiceTTSJobPublic(APIModel):
+    job_id: str
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    audio_url: str | None = None
+    error: str | None = None
+    trace: list[SkillTraceItem] = Field(default_factory=list)

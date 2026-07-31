@@ -138,6 +138,21 @@ export type VoiceTTSResponse = {
   trace: SkillTraceItem[];
 };
 
+export type VoiceTTSJobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type VoiceTTSJob = {
+  job_id: string;
+  status: VoiceTTSJobStatus;
+  audio_url?: string;
+  error?: string;
+  trace: SkillTraceItem[];
+};
+
 export type VoiceProfile = {
   id: string;
   user_id: string;

@@ -18,6 +18,7 @@ from app.product.rate_limit import AuthRateLimiter
 from app.product.security import TrustedOriginMiddleware
 from app.product.background_jobs import BackgroundJobStore, PersistentPostReplyScheduler
 from app.product.request_context import RequestContextMiddleware
+from app.voice.tts_jobs import TTSJobManager
 
 
 @asynccontextmanager
@@ -29,6 +30,7 @@ async def app_lifespan(app: FastAPI):
     try:
         yield
     finally:
+        app.state.tts_job_manager.shutdown()
         if worker is not None:
             worker.stop()
 
@@ -102,6 +104,7 @@ def register_app_state(
     app.state.asr_client = asr_client
     app.state.tts_client = tts_client
     app.state.voice_clone_client = voice_clone_client
+    app.state.tts_job_manager = TTSJobManager()
 
 
 def register_routers(app: FastAPI) -> None:

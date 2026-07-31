@@ -5,12 +5,13 @@ import ChatPage from "./pages/ChatPage";
 import AuthPage from "./pages/AuthPage";
 import AccountPage from "./pages/AccountPage";
 import HarnessPage from "./pages/HarnessPage";
+import MemoryPage from "./pages/MemoryPage";
 import type { User } from "./types";
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
-  const [view, setView] = useState<"chat" | "account" | "harness">("chat");
+  const [view, setView] = useState<"chat" | "memory" | "account" | "harness">("chat");
   const [developerMode, setDeveloperMode] = useState(
     () => window.localStorage.getItem("developerMode") === "true",
   );
@@ -43,7 +44,7 @@ export default function App() {
       const next = !current;
       window.localStorage.setItem("developerMode", String(next));
       if (!next) {
-        setView("chat");
+        setView((currentView) => currentView === "harness" ? "chat" : currentView);
       }
       return next;
     });
@@ -83,6 +84,13 @@ export default function App() {
             对话
           </button>
           <button
+            className={view === "memory" ? "active" : ""}
+            onClick={() => setView("memory")}
+            type="button"
+          >
+            记忆
+          </button>
+          <button
             className={view === "account" ? "active" : ""}
             onClick={() => setView("account")}
             type="button"
@@ -116,6 +124,8 @@ export default function App() {
       </nav>
       {view === "chat" ? (
         <ChatPage developerMode={developerMode} user={user} />
+      ) : view === "memory" ? (
+        <MemoryPage />
       ) : view === "account" ? (
         <AccountPage
           onAccountDeleted={() => {

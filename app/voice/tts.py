@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -20,6 +21,9 @@ from app.core.paths import data_dir, ensure_data_dirs
 class TTSClient:
     def synthesize(self, text: str, voice_id: str | None = None) -> str:
         raise NotImplementedError
+
+    async def synthesize_async(self, text: str, voice_id: str | None = None) -> str:
+        return await asyncio.to_thread(self.synthesize, text, voice_id)
 
 
 class MockTTSClient(TTSClient):
@@ -76,6 +80,43 @@ class DashScopeTTSClient(TTSClient):
         payload = response.json()
         audio_url = _audio_url(payload)
         audio_bytes = self._download_audio(audio_url) if audio_url else _audio_data(payload)
+        if not audio_bytes:
+            raise ValueError("TTS response does not contain audio")
+
+        extension = _audio_extension(audio_url) if audio_url else ".wav"
+        path = self.output_dir / f"{_safe_label(voice)}_{uuid4().hex}{extension}"
+        path.write_bytes(audio_bytes)
+        return str(path)
+
+    async def synthesize_async(self, text: str, voice_id: str | None = None) -> str:
+        text = _required_text(text)
+        model, voice = self._resolve_voice(voice_id)
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                self.endpoint,
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "input": {
+                        "text": text,
+                        "voice": voice,
+                        "language_type": self.settings.tts_language_type,
+                    },
+                },
+                timeout=self.timeout,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            audio_url = _audio_url(payload)
+            if audio_url:
+                audio_response = await client.get(audio_url, timeout=self.timeout)
+                audio_response.raise_for_status()
+                audio_bytes = audio_response.content
+            else:
+                audio_bytes = _audio_data(payload)
         if not audio_bytes:
             raise ValueError("TTS response does not contain audio")
 

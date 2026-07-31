@@ -14,17 +14,18 @@ import {
   sendChatMessage,
 } from "../api/chatApi";
 import {
+  cancelVoiceSynthesis,
   deleteVoice,
   sendVoiceChat,
-  synthesizeVoiceReply,
+  startVoiceSynthesis,
   uploadVoiceSamples,
+  waitForVoiceSynthesis,
 } from "../api/voiceApi";
 import { CharacterEditor } from "../components/CharacterEditor";
 import { ChatInput } from "../components/ChatInput";
 import { ChatWindow } from "../components/ChatWindow";
 import { CharacterSelector } from "../components/CharacterSelector";
 import { ConversationList } from "../components/ConversationList";
-import { MemoryPanel } from "../components/MemoryPanel";
 import { RagContextPanel } from "../components/RagContextPanel";
 import { SkillTracePanel } from "../components/SkillTracePanel";
 import { VoiceConsent } from "../components/VoiceConsent";
@@ -77,12 +78,14 @@ type VoicePlaybackState = {
   duration: number;
   loading: boolean;
   messageId: string;
+  playing: boolean;
 };
 
 export default function ChatPage({ developerMode, user }: ChatPageProps) {
   const messages = useMessages();
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const memoryRefreshTimer = useRef<number | null>(null);
+  const voiceJobIdRef = useRef<string | null>(null);
+  const voicePollAbortRef = useRef<AbortController | null>(null);
   const [characters, setCharacters] = useState<CharacterSummary[]>([]);
   const selectedCharacterId = useCharacterId();
   const [windowStateByCharacter, setWindowStateByCharacter] = useState<
@@ -93,7 +96,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [charactersLoading, setCharactersLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [memoryRefreshToken, setMemoryRefreshToken] = useState(0);
   const [voicePlayback, setVoicePlayback] = useState<VoicePlaybackState | null>(null);
   const ragChunks = useRagChunks();
   const trace = useTrace();
@@ -172,8 +174,9 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     return () => {
       audioRef.current?.pause();
       audioRef.current = null;
-      if (memoryRefreshTimer.current !== null) {
-        window.clearTimeout(memoryRefreshTimer.current);
+      voicePollAbortRef.current?.abort();
+      if (voiceJobIdRef.current) {
+        void cancelVoiceSynthesis(voiceJobIdRef.current);
       }
     };
   }, []);
@@ -215,7 +218,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     );
     updateWindowState(characterId, { conversationId });
     resetConversationDebugState();
-    setMemoryRefreshToken((current) => current + 1);
   }
 
   async function refreshConversations(characterId: string) {
@@ -304,17 +306,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     setTrace(nextTrace);
   }
 
-  function scheduleMemoryRefresh() {
-    setMemoryRefreshToken((current) => current + 1);
-    if (memoryRefreshTimer.current !== null) {
-      window.clearTimeout(memoryRefreshTimer.current);
-    }
-    memoryRefreshTimer.current = window.setTimeout(() => {
-      setMemoryRefreshToken((current) => current + 1);
-      memoryRefreshTimer.current = null;
-    }, 1200);
-  }
-
   async function handleSend(message: string) {
     const requestCharacterId = selectedCharacterId;
     const requestWindowState = getWindowState(requestCharacterId);
@@ -349,7 +340,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
         ],
       );
       await refreshConversations(requestCharacterId);
-      scheduleMemoryRefresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "消息发送失败");
       throw caught;
@@ -387,7 +377,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
         ],
       );
       await refreshConversations(requestCharacterId);
-      scheduleMemoryRefresh();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "语音对话失败");
       throw caught;
@@ -397,6 +386,34 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
   }
 
   async function handlePlayAssistantMessage(message: ChatMessage) {
+    if (voicePlayback?.messageId === message.id) {
+      if (voicePlayback.loading) {
+        await handleCancelVoiceGeneration();
+        return;
+      }
+      const audio = audioRef.current;
+      if (audio) {
+        if (voicePlayback.playing) {
+          audio.pause();
+          setVoicePlayback((current) =>
+            current ? { ...current, currentTime: audio.currentTime, playing: false } : null,
+          );
+        } else {
+          if (audio.ended || audio.currentTime >= audio.duration) {
+            audio.currentTime = 0;
+          }
+          await audio.play();
+          setVoicePlayback((current) =>
+            current ? { ...current, currentTime: audio.currentTime, playing: true } : null,
+          );
+        }
+        return;
+      }
+    }
+
+    if (voicePlayback?.loading) {
+      await handleCancelVoiceGeneration();
+    }
     const requestWindowState = getWindowState(selectedCharacterId);
     const playbackContext = {
       selectedVoiceId: requestWindowState.selectedVoiceId,
@@ -404,22 +421,60 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     setError(null);
     audioRef.current?.pause();
     audioRef.current = null;
+    const pollController = new AbortController();
+    voicePollAbortRef.current = pollController;
     setVoicePlayback({
       currentTime: 0,
       duration: 0,
       loading: true,
       messageId: message.id,
+      playing: false,
     });
     try {
-      const response = await synthesizeVoiceReply({
+      const created = await startVoiceSynthesis({
         text: message.content,
         voice_id: playbackContext.selectedVoiceId || undefined,
       });
-      refreshDebugPanels(ragChunks, response.trace);
-      await playAudioUrl(response.audio_url, message.id, audioRef, setVoicePlayback);
+      if (pollController.signal.aborted) {
+        await cancelVoiceSynthesis(created.job_id);
+        return;
+      }
+      voiceJobIdRef.current = created.job_id;
+      const completed = await waitForVoiceSynthesis(
+        created.job_id,
+        pollController.signal,
+      );
+      if (!completed.audio_url) {
+        throw new Error("语音已经生成，但音频地址不可用");
+      }
+      refreshDebugPanels(ragChunks, completed.trace);
+      await playAudioUrl(completed.audio_url, message.id, audioRef, setVoicePlayback);
     } catch (caught) {
-      setVoicePlayback(null);
-      setError(caught instanceof Error ? caught.message : "语音播放失败");
+      if (!(caught instanceof DOMException && caught.name === "AbortError")) {
+        setVoicePlayback(null);
+        setError(caught instanceof Error ? caught.message : "语音播放失败");
+      }
+    } finally {
+      if (voicePollAbortRef.current === pollController) {
+        voicePollAbortRef.current = null;
+        voiceJobIdRef.current = null;
+      }
+    }
+  }
+
+  async function handleCancelVoiceGeneration() {
+    const jobId = voiceJobIdRef.current;
+    voicePollAbortRef.current?.abort();
+    voicePollAbortRef.current = null;
+    voiceJobIdRef.current = null;
+    setVoicePlayback(null);
+    if (!jobId) {
+      return;
+    }
+    try {
+      await cancelVoiceSynthesis(jobId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "取消语音生成失败");
     }
   }
 
@@ -514,13 +569,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
             onSelect={handleSelectCharacter}
             selectedId={selectedCharacterId}
           />
-          <CharacterEditor
-            character={selectedCharacter}
-            disabled={charactersLoading || loading}
-            onCreate={handleCreateCharacter}
-            onDelete={handleDeleteCharacter}
-            onUpdate={handleUpdateCharacter}
-          />
           <ConversationList
             activeId={windowState.conversationId}
             conversations={conversations}
@@ -529,44 +577,59 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
             onDelete={(conversationId) => void handleDeleteConversation(conversationId)}
             onSelect={(conversationId) => void handleSelectConversation(conversationId)}
           />
-          {VOICE_ENABLED ? (
-            <section className="voice-library" aria-label="本地音色">
-              <VoiceSelector
-                disabled={loading}
-                onDelete={handleDeleteVoice}
-                onSelect={(voiceId) =>
-                  updateWindowState(selectedCharacterId, { selectedVoiceId: voiceId })
-                }
-                selectedVoiceId={windowState.selectedVoiceId}
-                voices={windowState.voices}
+          <details className="sidebar-settings">
+            <summary>
+              <span>角色与语音设置</span>
+              <small>创建角色、编辑设定和管理音色</small>
+            </summary>
+            <div className="sidebar-settings-content">
+              <CharacterEditor
+                character={selectedCharacter}
+                disabled={charactersLoading || loading}
+                onCreate={handleCreateCharacter}
+                onDelete={handleDeleteCharacter}
+                onUpdate={handleUpdateCharacter}
               />
-              <VoiceConsent
-                checked={windowState.voiceConsentChecked}
-                disabled={loading}
-                onChange={(checked) =>
-                  updateWindowState(selectedCharacterId, {
-                    voiceConsentChecked: checked,
-                  })
-                }
-              />
-              <label
-                className={`voice-sample-upload ${
-                  !windowState.voiceConsentChecked || loading
-                    ? "voice-sample-upload-disabled"
-                    : ""
-                }`}
-              >
-                上传音色样本
-                <input
-                  accept="audio/*"
-                  disabled={!windowState.voiceConsentChecked || loading}
-                  multiple
-                  onChange={handleVoiceSampleUpload}
-                  type="file"
-                />
-              </label>
-            </section>
-          ) : null}
+              {VOICE_ENABLED ? (
+                <section className="voice-library" aria-label="本地音色">
+                  <VoiceSelector
+                    disabled={loading}
+                    onDelete={handleDeleteVoice}
+                    onSelect={(voiceId) =>
+                      updateWindowState(selectedCharacterId, { selectedVoiceId: voiceId })
+                    }
+                    selectedVoiceId={windowState.selectedVoiceId}
+                    voices={windowState.voices}
+                  />
+                  <VoiceConsent
+                    checked={windowState.voiceConsentChecked}
+                    disabled={loading}
+                    onChange={(checked) =>
+                      updateWindowState(selectedCharacterId, {
+                        voiceConsentChecked: checked,
+                      })
+                    }
+                  />
+                  <label
+                    className={`voice-sample-upload ${
+                      !windowState.voiceConsentChecked || loading
+                        ? "voice-sample-upload-disabled"
+                        : ""
+                    }`}
+                  >
+                    上传音色样本
+                    <input
+                      accept="audio/*"
+                      disabled={!windowState.voiceConsentChecked || loading}
+                      multiple
+                      onChange={handleVoiceSampleUpload}
+                      type="file"
+                    />
+                  </label>
+                </section>
+              ) : null}
+            </div>
+          </details>
         </aside>
 
         <div className="chat-shell">
@@ -599,18 +662,12 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
           </div>
         </div>
 
-        <aside className="insight-column">
-          <MemoryPanel
-            characterId={selectedCharacterId}
-            refreshToken={memoryRefreshToken}
-          />
-          {developerMode ? (
-            <>
-              <RagContextPanel chunks={ragChunks} />
-              <SkillTracePanel trace={trace} />
-            </>
-          ) : null}
-        </aside>
+        {developerMode ? (
+          <aside className="insight-column">
+            <RagContextPanel chunks={ragChunks} />
+            <SkillTracePanel trace={trace} />
+          </aside>
+        ) : null}
       </div>
     </main>
   );
@@ -651,6 +708,7 @@ async function playAudioUrl(
       duration: audio.duration,
       loading: false,
       messageId,
+      playing: !audio.paused && !audio.ended,
     });
   };
 
@@ -658,9 +716,6 @@ async function playAudioUrl(
   audio.addEventListener("timeupdate", updateProgress);
   audio.addEventListener("ended", () => {
     updateProgress();
-    if (audioRef.current === audio) {
-      audioRef.current = null;
-    }
   });
 
   await audio.play();

@@ -15,6 +15,7 @@ type ChatWindowProps = {
     duration: number;
     loading: boolean;
     messageId: string;
+    playing: boolean;
   } | null;
 };
 

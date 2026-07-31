@@ -100,7 +100,7 @@ export function MemoryPanel({ characterId, refreshToken }: MemoryPanelProps) {
   }
 
   return (
-    <aside className="memory-panel" aria-label="记忆主题">
+    <section className="memory-panel" aria-label="记忆主题">
       <div className="memory-panel-header">
         <h2>记忆</h2>
         <span>{topics.length}</span>
@@ -179,6 +179,6 @@ export function MemoryPanel({ characterId, refreshToken }: MemoryPanelProps) {
           ))}
         </ol>
       ) : null}
-    </aside>
+    </section>
   );
 }
