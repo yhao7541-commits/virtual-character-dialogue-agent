@@ -1,4 +1,6 @@
 FROM node:22-alpine AS web-build
+ARG VITE_VOICE_ENABLED=false
+ENV VITE_VOICE_ENABLED=${VITE_VOICE_ENABLED}
 WORKDIR /build/web
 COPY web/package*.json ./
 RUN npm ci

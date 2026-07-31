@@ -1,3 +1,4 @@
+import json
 import logging
 from pathlib import Path
 
@@ -106,6 +107,27 @@ def test_github_actions_release_gate_contract() -> None:
         "docker build",
     ):
         assert expected in workflow
+    assert 'VITE_VOICE_ENABLED: "true"' in workflow
+    assert "--build-arg VITE_VOICE_ENABLED=true" in workflow
 
     ruff_config = Path("pyproject.toml").read_text(encoding="utf-8")
     assert 'select = ["E4", "E7", "E9", "F"]' in ruff_config
+
+
+def test_railway_voice_deployment_contract() -> None:
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "ARG VITE_VOICE_ENABLED=false" in dockerfile
+    assert "ENV VITE_VOICE_ENABLED=${VITE_VOICE_ENABLED}" in dockerfile
+
+    railway_config = json.loads(Path("railway.json").read_text(encoding="utf-8"))
+    assert railway_config["build"] == {
+        "builder": "DOCKERFILE",
+        "dockerfilePath": "Dockerfile",
+    }
+    assert railway_config["deploy"] == {
+        "numReplicas": 1,
+        "healthcheckPath": "/ready",
+        "healthcheckTimeout": 300,
+        "restartPolicyType": "ON_FAILURE",
+        "restartPolicyMaxRetries": 3,
+    }
