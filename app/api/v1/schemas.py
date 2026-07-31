@@ -111,3 +111,18 @@ class VoiceTTSJobPublic(APIModel):
     audio_url: str | None = None
     error: str | None = None
     trace: list[SkillTraceItem] = Field(default_factory=list)
+
+
+class ConsumerVoiceChatResponse(APIModel):
+    conversation_id: str
+    user_text: str
+    reply_text: str
+    trace: list[SkillTraceItem] = Field(default_factory=list)
+
+
+class VoiceProfilePublic(APIModel):
+    id: str
+    display_name: str
+    sample_count: int
+    ai_synthesis_label: str
+    created_at: str

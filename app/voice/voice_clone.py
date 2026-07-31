@@ -112,6 +112,13 @@ class VoiceCloneClient:
                 return True
         return False
 
+    def delete_voice_for_user(self, user_id: str, voice_id: str) -> bool:
+        voice_dir = self.voices_dir / _safe_segment(user_id) / _safe_segment(voice_id)
+        if not voice_dir.is_dir():
+            return False
+        shutil.rmtree(voice_dir)
+        return True
+
     def _create_provider_voice(
         self,
         voice_dir: Path,
@@ -192,7 +199,14 @@ def _safe_segment(value: str) -> str:
 
 
 def _storage_path(path: Path) -> str:
-    return path.resolve().relative_to(project_root()).as_posix()
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(project_root()).as_posix()
+    except ValueError:
+        try:
+            return (Path("data") / resolved.relative_to(data_dir().resolve())).as_posix()
+        except ValueError:
+            return (Path("data") / Path(*resolved.parts[-3:])).as_posix()
 
 
 def _required_api_key(settings: Settings) -> str:

@@ -11,6 +11,30 @@ from app.voice.voice_clone import (
 )
 
 
+def test_voice_metadata_path_supports_external_data_volume(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    data_root = tmp_path / "mounted-data"
+    monkeypatch.setenv("APP_DATA_DIR", str(data_root))
+    sample = tmp_path / "sample.wav"
+    sample.write_bytes(b"RIFFsample")
+    client = VoiceCloneClient(voices_dir=data_root / "voices")
+
+    voice = client.create_voice(
+        [str(sample)],
+        {
+            "user_id": "user_1",
+            "authorized": True,
+            "speaker": "self",
+            "description": "my own voice",
+            "ai_synthesis_acknowledged": True,
+        },
+    )
+
+    assert voice["storage_path"].startswith("data/voices/")
+
+
 def consent_payload(**overrides) -> dict:
     payload = {
         "authorized": True,

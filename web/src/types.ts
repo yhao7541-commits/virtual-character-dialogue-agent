@@ -113,10 +113,8 @@ export type ConversationDetail = ConversationSummary & {
 };
 
 export type VoiceChatRequest = {
-  user_id: string;
   character_id: string;
   conversation_id?: string;
-  voice_id?: string;
   audioFile: File;
 };
 
@@ -124,7 +122,6 @@ export type VoiceChatResponse = {
   conversation_id: string;
   user_text: string;
   reply_text: string;
-  audio_url: string;
   trace: SkillTraceItem[];
 };
 
@@ -155,12 +152,10 @@ export type VoiceTTSJob = {
 
 export type VoiceProfile = {
   id: string;
-  user_id: string;
   display_name: string;
   sample_count: number;
   ai_synthesis_label: string;
   created_at: string;
-  storage_path: string;
 };
 
 export type VoiceConsentPayload = {
@@ -172,7 +167,6 @@ export type VoiceConsentPayload = {
 };
 
 export type VoiceSampleUploadRequest = {
-  user_id: string;
   files: File[];
   consent: VoiceConsentPayload;
 };

@@ -357,10 +357,8 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     setLoading(true);
     try {
       const response = await sendVoiceChat({
-        user_id: user.id,
         character_id: requestCharacterId,
         conversation_id: requestWindowState.conversationId,
-        voice_id: requestWindowState.selectedVoiceId || undefined,
         audioFile,
       });
       const userMessage = createMessage("user", response.user_text);
@@ -490,7 +488,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     setLoading(true);
     try {
       const voice = await uploadVoiceSamples({
-        user_id: user.id,
         files,
         consent: {
           authorized: requestWindowState.voiceConsentChecked,
