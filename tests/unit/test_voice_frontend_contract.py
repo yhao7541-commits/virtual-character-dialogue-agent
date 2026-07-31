@@ -26,6 +26,9 @@ def test_assistant_messages_have_per_reply_voice_playback() -> None:
     assert "onPlayAssistantMessage" in chat_window
     assert 'message.role === "assistant"' in message_bubble
     assert "播放语音" in message_bubble
+    assert "暂停播放" in message_bubble
+    assert "继续播放" in message_bubble
+    assert "取消生成" in message_bubble
 
 
 def test_assistant_voice_playback_has_progress_bar() -> None:
@@ -45,7 +48,18 @@ def test_assistant_voice_playback_has_progress_bar() -> None:
 def test_voice_tts_api_sends_current_voice_id() -> None:
     source = VOICE_API.read_text(encoding="utf-8")
 
-    assert "synthesizeVoiceReply" in source
-    assert 'form.append("text", payload.text)' in source
-    assert 'form.append("voice_id", payload.voice_id)' in source
-    assert 'fetch("/api/voice-tts"' in source
+    assert "startVoiceSynthesis" in source
+    assert "getVoiceSynthesis" in source
+    assert "cancelVoiceSynthesis" in source
+    assert '"/api/v1/voice/tts-jobs"' in source
+    assert 'method: "DELETE"' in source
+
+
+def test_chat_page_can_cancel_generation_and_toggle_existing_audio() -> None:
+    source = CHAT_PAGE.read_text(encoding="utf-8")
+
+    assert "cancelVoiceSynthesis" in source
+    assert "handleCancelVoiceGeneration" in source
+    assert "audio.pause()" in source
+    assert "audio.play()" in source
+    assert "playing:" in source

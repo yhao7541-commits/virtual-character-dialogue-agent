@@ -3,9 +3,10 @@ import type {
   VoiceChatResponse,
   VoiceProfile,
   VoiceSampleUploadRequest,
+  VoiceTTSJob,
   VoiceTTSRequest,
-  VoiceTTSResponse
 } from "../types";
+import { apiRequest } from "./client";
 
 export async function sendVoiceChat(payload: VoiceChatRequest): Promise<VoiceChatResponse> {
   const form = new FormData();
@@ -32,26 +33,49 @@ export async function sendVoiceChat(payload: VoiceChatRequest): Promise<VoiceCha
   return response.json() as Promise<VoiceChatResponse>;
 }
 
-export async function synthesizeVoiceReply(
+export function startVoiceSynthesis(
   payload: VoiceTTSRequest
-): Promise<VoiceTTSResponse> {
-  const form = new FormData();
-  form.append("text", payload.text);
-  if (payload.voice_id) {
-    form.append("voice_id", payload.voice_id);
-  }
-
-  const response = await fetch("/api/voice-tts", {
+): Promise<VoiceTTSJob> {
+  return apiRequest<VoiceTTSJob>("/api/v1/voice/tts-jobs", {
     method: "POST",
-    body: form
+    body: JSON.stringify(payload),
   });
+}
 
-  if (!response.ok) {
-    const message = await readErrorMessage(response);
-    throw new Error(message);
+export function getVoiceSynthesis(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<VoiceTTSJob> {
+  return apiRequest<VoiceTTSJob>(
+    `/api/v1/voice/tts-jobs/${encodeURIComponent(jobId)}`,
+    { signal },
+  );
+}
+
+export function cancelVoiceSynthesis(jobId: string): Promise<VoiceTTSJob> {
+  return apiRequest<VoiceTTSJob>(
+    `/api/v1/voice/tts-jobs/${encodeURIComponent(jobId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function waitForVoiceSynthesis(
+  jobId: string,
+  signal: AbortSignal,
+): Promise<VoiceTTSJob> {
+  while (true) {
+    const job = await getVoiceSynthesis(jobId, signal);
+    if (job.status === "completed") {
+      return job;
+    }
+    if (job.status === "failed") {
+      throw new Error(job.error || "语音生成失败，请稍后重试");
+    }
+    if (job.status === "cancelled") {
+      throw new DOMException("Voice generation cancelled", "AbortError");
+    }
+    await abortableDelay(180, signal);
   }
-
-  return response.json() as Promise<VoiceTTSResponse>;
 }
 
 export async function loadVoices(userId: string): Promise<VoiceProfile[]> {
@@ -108,4 +132,22 @@ async function readErrorMessage(response: Response): Promise<string> {
   }
 
   return `Voice chat request failed with HTTP ${response.status}`;
+}
+
+function abortableDelay(durationMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Voice generation cancelled", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(resolve, durationMs);
+    signal.addEventListener(
+      "abort",
+      () => {
+        window.clearTimeout(timer);
+        reject(new DOMException("Voice generation cancelled", "AbortError"));
+      },
+      { once: true },
+    );
+  });
 }

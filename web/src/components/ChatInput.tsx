@@ -39,7 +39,7 @@ export function ChatInput({ disabled, onSend }: ChatInputProps) {
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="输入消息..."
-          rows={3}
+          rows={2}
           value={draft}
         />
       </div>

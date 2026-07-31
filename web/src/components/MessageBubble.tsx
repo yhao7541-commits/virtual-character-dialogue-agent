@@ -8,6 +8,7 @@ type MessageBubbleProps = {
     currentTime: number;
     duration: number;
     loading: boolean;
+    playing: boolean;
   } | null;
 };
 
@@ -44,11 +45,11 @@ export function MessageBubble({
         {message.role === "assistant" && onPlayAssistantMessage ? (
           <div className="message-actions">
             <button
-              disabled={disabled || playbackProgress?.loading}
+              disabled={disabled && !playbackProgress}
               onClick={() => onPlayAssistantMessage(message)}
               type="button"
             >
-              {playbackProgress?.loading ? "正在生成语音..." : "播放语音"}
+              {getVoiceActionLabel(playbackProgress)}
             </button>
           </div>
         ) : null}
@@ -68,6 +69,21 @@ export function MessageBubble({
       </div>
     </article>
   );
+}
+
+function getVoiceActionLabel(
+  playbackProgress: MessageBubbleProps["playbackProgress"],
+): string {
+  if (playbackProgress?.loading) {
+    return "取消生成";
+  }
+  if (playbackProgress?.playing) {
+    return "暂停播放";
+  }
+  if (playbackProgress && playbackProgress.currentTime > 0) {
+    return "继续播放";
+  }
+  return "播放语音";
 }
 
 function safeDuration(value: number | undefined): number {
