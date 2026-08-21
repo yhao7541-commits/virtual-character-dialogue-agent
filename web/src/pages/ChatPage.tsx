@@ -1,12 +1,7 @@
 import { ChangeEvent, useEffect, useRef, useState } from "react";
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 
-import {
-  createCharacter,
-  deleteCharacter,
-  listCharacters,
-  updateCharacter,
-} from "../api/characterApi";
+import { listCharacters } from "../api/characterApi";
 import {
   deleteConversation,
   getConversation,
@@ -21,10 +16,8 @@ import {
   uploadVoiceSamples,
   waitForVoiceSynthesis,
 } from "../api/voiceApi";
-import { CharacterEditor } from "../components/CharacterEditor";
 import { ChatInput } from "../components/ChatInput";
 import { ChatWindow } from "../components/ChatWindow";
-import { CharacterSelector } from "../components/CharacterSelector";
 import { ConversationList } from "../components/ConversationList";
 import { RagContextPanel } from "../components/RagContextPanel";
 import { SkillTracePanel } from "../components/SkillTracePanel";
@@ -34,7 +27,6 @@ import { VoiceSelector } from "../components/VoiceSelector";
 import {
   findCharacter,
   getCharacterId,
-  selectDefaultCharacter,
   setCharacterId,
   useCharacterId,
 } from "../stores/characterStore";
@@ -49,7 +41,6 @@ import {
 } from "../stores/chatStore";
 import { clearTrace, setTrace, useTrace } from "../stores/traceStore";
 import type {
-  CharacterInput,
   CharacterSummary,
   ChatMessage,
   ConversationSummary,
@@ -109,7 +100,7 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
           return;
         }
         setCharacters(loadedCharacters);
-        setCharacterId(selectDefaultCharacter(loadedCharacters, getCharacterId()));
+        setCharacterId(loadedCharacters[0]?.id ?? "");
       })
       .catch((caught) => {
         if (active) {
@@ -228,11 +219,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     return items;
   }
 
-  function handleSelectCharacter(characterId: string) {
-    setCharacterId(characterId);
-    setError(null);
-  }
-
   function handleNewConversation() {
     updateWindowState(selectedCharacterId, { conversationId: undefined });
     setMessages([]);
@@ -273,29 +259,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
     } finally {
       setHistoryLoading(false);
     }
-  }
-
-  async function handleCreateCharacter(payload: CharacterInput) {
-    const created = await createCharacter(payload);
-    setCharacters((current) => [...current, created]);
-    setCharacterId(created.id);
-  }
-
-  async function handleUpdateCharacter(
-    characterId: string,
-    payload: Partial<CharacterInput>,
-  ) {
-    const updated = await updateCharacter(characterId, payload);
-    setCharacters((current) =>
-      current.map((character) => character.id === characterId ? updated : character),
-    );
-  }
-
-  async function handleDeleteCharacter(characterId: string) {
-    await deleteCharacter(characterId);
-    const remaining = characters.filter((character) => character.id !== characterId);
-    setCharacters(remaining);
-    setCharacterId(selectDefaultCharacter(remaining));
   }
 
   function refreshDebugPanels(
@@ -542,14 +505,8 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
             <span />
           </div>
           <div>
-            <h1>角色回声</h1>
-            <p>
-              {selectedCharacter
-                ? `${selectedCharacter.name} · ${
-                    selectedCharacter.is_builtin ? "系统角色" : "私人角色"
-                  }`
-                : "正在加载角色"}
-            </p>
+            <h1>云翎</h1>
+            <p>{selectedCharacter ? "你的专属对话伙伴" : "正在加载云翎"}</p>
           </div>
         </div>
         <div className="privacy-status">
@@ -560,12 +517,6 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
 
       <div className={`workspace-shell ${developerMode ? "developer-layout" : ""}`}>
         <aside className="role-column">
-          <CharacterSelector
-            characters={characters}
-            loading={charactersLoading || loading}
-            onSelect={handleSelectCharacter}
-            selectedId={selectedCharacterId}
-          />
           <ConversationList
             activeId={windowState.conversationId}
             conversations={conversations}
@@ -574,20 +525,13 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
             onDelete={(conversationId) => void handleDeleteConversation(conversationId)}
             onSelect={(conversationId) => void handleSelectConversation(conversationId)}
           />
-          <details className="sidebar-settings">
-            <summary>
-              <span>角色与语音设置</span>
-              <small>创建角色、编辑设定和管理音色</small>
-            </summary>
-            <div className="sidebar-settings-content">
-              <CharacterEditor
-                character={selectedCharacter}
-                disabled={charactersLoading || loading}
-                onCreate={handleCreateCharacter}
-                onDelete={handleDeleteCharacter}
-                onUpdate={handleUpdateCharacter}
-              />
-              {VOICE_ENABLED ? (
+          {VOICE_ENABLED ? (
+            <details className="sidebar-settings">
+              <summary>
+                <span>云翎的声音</span>
+                <small>管理对话音色</small>
+              </summary>
+              <div className="sidebar-settings-content">
                 <section className="voice-library" aria-label="本地音色">
                   <VoiceSelector
                     disabled={loading}
@@ -624,9 +568,9 @@ export default function ChatPage({ developerMode, user }: ChatPageProps) {
                     />
                   </label>
                 </section>
-              ) : null}
-            </div>
-          </details>
+              </div>
+            </details>
+          ) : null}
         </aside>
 
         <div className="chat-shell">

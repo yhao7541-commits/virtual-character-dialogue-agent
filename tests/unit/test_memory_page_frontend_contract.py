@@ -14,7 +14,8 @@ def test_memory_management_is_a_separate_authenticated_page() -> None:
     assert ">记忆<" in app.replace("\n", "").replace(" ", "")
     assert "MemoryPage" in app
     assert "listCharacters" in memory_page
-    assert "CharacterSelector" in memory_page
+    assert "CharacterSelector" not in memory_page
+    assert "云翎的记忆" in memory_page
     assert "MemoryPanel" in memory_page
 
 

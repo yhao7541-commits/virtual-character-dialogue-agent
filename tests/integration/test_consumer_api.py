@@ -17,6 +17,7 @@ def _client(tmp_path: Path, monkeypatch) -> TestClient:
     monkeypatch.chdir(tmp_path)
     settings = Settings(
         app_env="test",
+        registration_enabled=True,
         llm_provider="mock",
         rag_provider="existing",
         database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
@@ -68,10 +69,38 @@ def test_register_login_logout_and_me(tmp_path: Path, monkeypatch) -> None:
     assert client.get("/api/v1/auth/me").status_code == 200
 
 
+def test_registration_is_disabled_by_default_outside_tests(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    settings = Settings(
+        app_env="local",
+        llm_provider="mock",
+        rag_provider="existing",
+        database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
+    )
+    client = TestClient(
+        create_app(
+            settings=settings,
+            product_store=ProductStore(tmp_path / "app.db"),
+        )
+    )
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": "new@example.com", "password": "correct-horse-123"},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Registration is disabled"}
+
+
 def test_production_rejects_missing_or_untrusted_origin(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     settings = Settings(
         app_env="production",
+        registration_enabled=True,
         llm_provider="mock",
         rag_provider="existing",
         database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
@@ -125,6 +154,7 @@ def test_default_app_completes_persisted_post_reply_job(
     monkeypatch.chdir(tmp_path)
     settings = Settings(
         app_env="test",
+        registration_enabled=True,
         llm_provider="mock",
         rag_provider="existing",
         database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
@@ -297,6 +327,75 @@ def test_private_character_crud_and_ownership(tmp_path: Path, monkeypatch) -> No
     assert not private_memory_root.exists()
 
 
+def test_single_character_mode_only_allows_yunling(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_DATA_DIR", str(tmp_path / "data"))
+    settings = Settings(
+        app_env="test",
+        registration_enabled=True,
+        single_character_id="character_001",
+        llm_provider="mock",
+        rag_provider="existing",
+        database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",
+    )
+    store = ProductStore(tmp_path / "app.db")
+    client = TestClient(
+        create_app(
+            settings=settings,
+            product_store=store,
+        )
+    )
+    user = _register(client)
+    hidden_private_character = store.create_private_character(
+        user["id"],
+        {
+            "name": "旧私人角色",
+            "profile": "切换到单角色模式前保留的角色。",
+            "personality": "冷静。",
+            "speaking_style": "简洁。",
+            "boundaries": "不提供危险建议。",
+        },
+    )
+
+    listed = client.get("/api/v1/characters")
+    assert listed.status_code == 200
+    assert [character["id"] for character in listed.json()] == ["character_001"]
+    assert listed.json()[0]["name"] == "云翎"
+
+    assert client.get("/api/v1/characters/genshin_furina").status_code == 404
+    assert (
+        client.get(f"/api/v1/characters/{hidden_private_character['id']}").status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/characters",
+            json={
+                "name": "另一个角色",
+                "profile": "不应被创建。",
+                "personality": "冷静。",
+                "speaking_style": "简洁。",
+                "boundaries": "不提供危险建议。",
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/chat",
+            json={"character_id": "genshin_furina", "message": "你好"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/chat",
+            json={"character_id": "character_001", "message": "你好"},
+        ).status_code
+        == 200
+    )
+
+
 def test_memory_topic_can_be_viewed_edited_and_deleted_by_owner_only(
     tmp_path: Path,
     monkeypatch,
@@ -358,6 +457,7 @@ def test_authentication_failures_are_rate_limited(tmp_path: Path, monkeypatch) -
     monkeypatch.chdir(tmp_path)
     settings = Settings(
         app_env="test",
+        registration_enabled=True,
         llm_provider="mock",
         rag_provider="existing",
         database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",

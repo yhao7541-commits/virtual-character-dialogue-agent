@@ -46,6 +46,8 @@ class Settings:
     harness_output_dir: str = "harness/reports"
     session_cookie_name: str = "character_session"
     session_ttl_hours: int = 168
+    registration_enabled: bool = False
+    single_character_id: str = ""
     legacy_api_enabled: bool = True
     web_dist_dir: str = "web/dist"
     auth_attempt_limit: int = 8
@@ -94,6 +96,8 @@ _ENV_TO_FIELD = {
     "HARNESS_OUTPUT_DIR": "harness_output_dir",
     "SESSION_COOKIE_NAME": "session_cookie_name",
     "SESSION_TTL_HOURS": "session_ttl_hours",
+    "REGISTRATION_ENABLED": "registration_enabled",
+    "SINGLE_CHARACTER_ID": "single_character_id",
     "LEGACY_API_ENABLED": "legacy_api_enabled",
     "WEB_DIST_DIR": "web_dist_dir",
     "AUTH_ATTEMPT_LIMIT": "auth_attempt_limit",
@@ -108,6 +112,7 @@ _ENV_TO_FIELD = {
 _BOOL_FIELDS = {
     "voice_enabled",
     "memory_enabled",
+    "registration_enabled",
     "llm_enable_thinking",
     "memory_llm_enable_thinking",
     "legacy_api_enabled",

@@ -65,12 +65,16 @@ class CharacterManager:
         profile_dir: str | Path | None = None,
         *,
         private_store: PrivateCharacterStore | None = None,
+        allowed_character_id: str | None = None,
     ) -> None:
         self.profile_dir = Path(profile_dir) if profile_dir is not None else Path(__file__).parent / "profiles"
         self.private_store = private_store
+        normalized_character_id = (allowed_character_id or "").strip()
+        self.allowed_character_id = normalized_character_id or None
 
     def get_character(self, character_id: str) -> dict[str, Any]:
         character_id = _required_string(character_id, "character_id")
+        self._ensure_character_allowed(character_id)
         path = self.profile_dir / f"{character_id}.json"
         if not path.exists():
             raise ValueError(f"Character profile not found: {character_id}")
@@ -84,7 +88,10 @@ class CharacterManager:
         return profile
 
     def list_characters(self) -> list[dict[str, Any]]:
-        profiles = [self._load_profile(path) for path in sorted(self.profile_dir.glob("*.json"))]
+        paths = sorted(self.profile_dir.glob("*.json"))
+        if self.allowed_character_id is not None:
+            paths = [path for path in paths if path.stem == self.allowed_character_id]
+        profiles = [self._load_profile(path) for path in paths]
         for profile in profiles:
             self.validate_profile(profile)
         return sorted(profiles, key=lambda profile: profile["id"])
@@ -96,12 +103,16 @@ class CharacterManager:
         ]
         if self.private_store is None:
             return built_in
+        if self.allowed_character_id is not None:
+            return built_in
         private = self.private_store.list_private_characters(user_id)
         for profile in private:
             self.validate_profile(profile)
         return [*built_in, *private]
 
     def get_character_for_user(self, user_id: str, character_id: str) -> dict[str, Any]:
+        character_id = _required_string(character_id, "character_id")
+        self._ensure_character_allowed(character_id)
         try:
             return {
                 **self.get_character(character_id),
@@ -123,6 +134,8 @@ class CharacterManager:
         user_id: str,
         fields: dict[str, Any],
     ) -> dict[str, Any]:
+        if self.allowed_character_id is not None:
+            raise PermissionError("Character creation is disabled in single-character mode")
         if self.private_store is None:
             raise RuntimeError("Private character storage is not configured")
         profile = self.private_store.create_private_character(user_id, fields)
@@ -135,6 +148,11 @@ class CharacterManager:
         character_id: str,
         fields: dict[str, Any],
     ) -> dict[str, Any] | None:
+        if (
+            self.allowed_character_id is not None
+            and character_id != self.allowed_character_id
+        ):
+            return None
         if (self.profile_dir / f"{character_id}.json").exists():
             raise PermissionError("Built-in characters are read-only")
         if self.private_store is None:
@@ -145,11 +163,23 @@ class CharacterManager:
         return profile
 
     def delete_character_for_user(self, user_id: str, character_id: str) -> bool:
+        if (
+            self.allowed_character_id is not None
+            and character_id != self.allowed_character_id
+        ):
+            return False
         if (self.profile_dir / f"{character_id}.json").exists():
             raise PermissionError("Built-in characters are read-only")
         if self.private_store is None:
             return False
         return self.private_store.delete_private_character(user_id, character_id)
+
+    def _ensure_character_allowed(self, character_id: str) -> None:
+        if (
+            self.allowed_character_id is not None
+            and character_id != self.allowed_character_id
+        ):
+            raise ValueError(f"Character profile not found: {character_id}")
 
     @staticmethod
     def validate_profile(profile: dict[str, Any]) -> None:

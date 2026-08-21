@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from app.api.schemas import CharacterSummary
+from app.core.config import Settings
 from app.main import create_app
 
 
@@ -89,7 +90,7 @@ def test_get_character_reports_missing_profile_as_404() -> None:
 
 
 def test_default_app_lists_real_character_profiles() -> None:
-    client = TestClient(create_app())
+    client = TestClient(create_app(settings=Settings(single_character_id="")))
 
     response = client.get("/api/characters")
 

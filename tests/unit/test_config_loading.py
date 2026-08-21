@@ -37,6 +37,8 @@ def test_get_settings_reads_env_file_and_parses_booleans(tmp_path) -> None:
                 "TTS_CLONE_MODEL=qwen3-tts-vc-2026-01-22",
                 "VOICE_CLONE_PROVIDER=dashscope",
                 "MEMORY_ENABLED=false",
+                "REGISTRATION_ENABLED=false",
+                "SINGLE_CHARACTER_ID=character_001",
                 "HARNESS_OUTPUT_DIR=harness/reports",
                 "TRUSTED_ORIGINS=https://chat.example.com",
                 "BACKGROUND_JOBS_ENABLED=true",
@@ -79,6 +81,8 @@ def test_get_settings_reads_env_file_and_parses_booleans(tmp_path) -> None:
     assert settings.tts_clone_model == "qwen3-tts-vc-2026-01-22"
     assert settings.voice_clone_provider == "dashscope"
     assert settings.memory_enabled is False
+    assert settings.registration_enabled is False
+    assert settings.single_character_id == "character_001"
     assert settings.harness_output_dir == "harness/reports"
     assert settings.trusted_origins == "https://chat.example.com"
     assert settings.background_jobs_enabled is True
