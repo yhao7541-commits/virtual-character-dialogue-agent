@@ -10,8 +10,8 @@ def test_chat_sidebar_keeps_low_frequency_settings_collapsed() -> None:
     chat_page = CHAT_PAGE.read_text(encoding="utf-8")
 
     assert '<details className="sidebar-settings">' in chat_page
-    assert "角色与语音设置" in chat_page
-    assert "<CharacterEditor" in chat_page
+    assert "云翎的声音" in chat_page
+    assert "<CharacterEditor" not in chat_page
     assert 'className="voice-library"' in chat_page
 
 

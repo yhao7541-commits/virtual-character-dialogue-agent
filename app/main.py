@@ -61,7 +61,10 @@ def register_app_state(
     resolved_character_manager = (
         character_manager
         if character_manager is not None
-        else CharacterManager(private_store=resolved_product_store)
+        else CharacterManager(
+            private_store=resolved_product_store,
+            allowed_character_id=resolved_settings.single_character_id,
+        )
     )
     app.state.settings = resolved_settings
     app.state.product_store = resolved_product_store

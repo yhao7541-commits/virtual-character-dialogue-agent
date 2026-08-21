@@ -68,6 +68,7 @@ def _app(
 ) -> object:
     settings = Settings(
         app_env="test",
+        registration_enabled=True,
         llm_provider="mock",
         rag_provider="existing",
         database_url=f"sqlite:///{(tmp_path / 'app.db').as_posix()}",

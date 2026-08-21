@@ -78,6 +78,21 @@ def test_default_character_manager_lists_existing_profiles() -> None:
     assert "genshin_furina" in profile_ids
 
 
+def test_single_character_manager_only_exposes_allowed_profile(tmp_path) -> None:
+    write_profile(tmp_path, valid_profile("character_alpha", name="Alpha"))
+    write_profile(tmp_path, valid_profile("character_beta", name="Beta"))
+    manager = CharacterManager(tmp_path, allowed_character_id="character_alpha")
+
+    assert [profile["id"] for profile in manager.list_characters()] == [
+        "character_alpha"
+    ]
+    assert manager.get_character("character_alpha")["name"] == "Alpha"
+    with pytest.raises(ValueError, match="character_beta"):
+        manager.get_character("character_beta")
+    with pytest.raises(PermissionError, match="disabled"):
+        manager.create_character_for_user("user_1", valid_profile("custom_beta"))
+
+
 def write_profile(profile_dir: Path, profile: dict, *, filename: str | None = None) -> None:
     profile_dir.mkdir(parents=True, exist_ok=True)
     path = profile_dir / f"{filename or profile['id']}.json"

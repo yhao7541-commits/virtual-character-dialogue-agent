@@ -29,6 +29,8 @@ def register(
     store: ProductStore = Depends(get_product_store),
     limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
 ) -> dict[str, Any]:
+    if not settings.registration_enabled:
+        raise HTTPException(status_code=403, detail="Registration is disabled")
     rate_limit_key = _rate_limit_key(request, credentials.email)
     _enforce_rate_limit(limiter, rate_limit_key)
     try:

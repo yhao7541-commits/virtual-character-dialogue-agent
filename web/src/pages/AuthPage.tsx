@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 
-import { login, register } from "../api/authApi";
+import { login } from "../api/authApi";
 import type { User } from "../types";
 
 type AuthPageProps = {
@@ -8,7 +8,6 @@ type AuthPageProps = {
 };
 
 export default function AuthPage({ onAuthenticated }: AuthPageProps) {
-  const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -19,8 +18,7 @@ export default function AuthPage({ onAuthenticated }: AuthPageProps) {
     setLoading(true);
     setError(null);
     try {
-      const action = mode === "login" ? login : register;
-      onAuthenticated(await action({ email, password }));
+      onAuthenticated(await login({ email, password }));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "登录失败，请稍后重试");
     } finally {
@@ -38,53 +36,22 @@ export default function AuthPage({ onAuthenticated }: AuthPageProps) {
           <span />
           <span />
         </div>
-        <p className="auth-product-name">角色回声</p>
-        <h1 id="auth-title">为每个角色，保留一段独立而连续的对话。</h1>
+        <p className="auth-product-name">云翎</p>
+        <h1 id="auth-title">让一段关系，在持续对话中慢慢生长。</h1>
         <p>
-          创建你的私人角色，随时回到之前的会话。角色之间的聊天和记忆彼此隔离。
+          回到云翎身边，继续之前的对话。她会沿着共同形成的记忆，更了解你的想法与习惯。
         </p>
         <ul>
-          <li>一对一角色聊天</li>
+          <li>与云翎一对一聊天</li>
           <li>跨会话历史与长期记忆</li>
-          <li>仅自己可见的私人角色</li>
+          <li>仅自己可见的私人空间</li>
         </ul>
       </section>
 
-      <section className="auth-panel" aria-label={mode === "login" ? "登录" : "注册"}>
-        <div className="auth-mode" role="tablist" aria-label="账号操作">
-          <button
-            aria-selected={mode === "login"}
-            className={mode === "login" ? "active" : ""}
-            onClick={() => {
-              setMode("login");
-              setError(null);
-            }}
-            role="tab"
-            type="button"
-          >
-            登录
-          </button>
-          <button
-            aria-selected={mode === "register"}
-            className={mode === "register" ? "active" : ""}
-            onClick={() => {
-              setMode("register");
-              setError(null);
-            }}
-            role="tab"
-            type="button"
-          >
-            注册
-          </button>
-        </div>
-
+      <section className="auth-panel" aria-label="登录">
         <div className="auth-heading">
-          <h2>{mode === "login" ? "欢迎回来" : "创建账号"}</h2>
-          <p>
-            {mode === "login"
-              ? "继续你的角色对话。"
-              : "首版仅需邮箱和密码，不收集额外资料。"}
-          </p>
+          <h2>欢迎回来</h2>
+          <p>继续和云翎的对话。当前为仅限已有账号使用的私人版本。</p>
         </div>
 
         <form className="auth-form" onSubmit={handleSubmit}>
@@ -103,7 +70,7 @@ export default function AuthPage({ onAuthenticated }: AuthPageProps) {
           <label>
             <span>密码</span>
             <input
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              autoComplete="current-password"
               disabled={loading}
               minLength={8}
               onChange={(event) => setPassword(event.target.value)}
@@ -115,7 +82,7 @@ export default function AuthPage({ onAuthenticated }: AuthPageProps) {
           </label>
           {error ? <div className="auth-error" role="alert">{error}</div> : null}
           <button className="primary-button" disabled={loading} type="submit">
-            {loading ? "正在处理…" : mode === "login" ? "进入对话" : "创建并进入"}
+            {loading ? "正在处理…" : "进入对话"}
           </button>
         </form>
 
